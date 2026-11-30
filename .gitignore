@@ -1,0 +1,25 @@
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Node / Frontend (apps/web)
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Elixir / Backend (apps/api)
+apps/api/_build/
+apps/api/deps/
+apps/api/cover/
+apps/api/doc/
+apps/api/*.ez
+apps/api/erl_crash.dump
+apps/api/.elixir_ls/

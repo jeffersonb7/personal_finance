@@ -1,0 +1,62 @@
+defmodule FinVista.Finance.Transaction do
+  use FinVista.Schema
+
+  @types ~w(income expense transfer)
+  @statuses ~w(cleared pending)
+
+  schema "transactions" do
+    field :description, :string
+    field :amount_cents, :integer
+    field :type, :string
+    field :status, :string, default: "cleared"
+    field :occurred_on, :date
+    field :billing_month, :string
+    field :installment_number, :integer
+    field :external_id, :string
+    field :notes, :string
+    field :tags, {:array, :string}, default: []
+
+    belongs_to :user, FinVista.Accounts.User
+    belongs_to :category, FinVista.Finance.Category
+    belongs_to :account, FinVista.Finance.Account
+    belongs_to :to_account, FinVista.Finance.Account
+    belongs_to :credit_card, FinVista.Finance.CreditCard
+    belongs_to :installment_group, FinVista.Finance.InstallmentGroup
+    belongs_to :recurring_rule, FinVista.Finance.RecurringRule
+
+    timestamps()
+  end
+
+  def changeset(tx, attrs) do
+    tx
+    |> cast(attrs, [
+      :user_id,
+      :category_id,
+      :account_id,
+      :to_account_id,
+      :credit_card_id,
+      :installment_group_id,
+      :recurring_rule_id,
+      :description,
+      :amount_cents,
+      :type,
+      :status,
+      :occurred_on,
+      :billing_month,
+      :installment_number,
+      :external_id,
+      :notes,
+      :tags
+    ])
+    |> validate_required([:user_id, :category_id, :description, :amount_cents, :type, :occurred_on])
+    |> validate_inclusion(:type, @types)
+    |> validate_inclusion(:status, @statuses)
+    |> validate_number(:amount_cents, greater_than: 0)
+    |> validate_format(:billing_month, ~r/^\d{4}-\d{2}$/)
+    |> unique_constraint(:external_id, name: :transactions_user_external_id_uidx)
+    |> foreign_key_constraint(:user_id)
+    |> foreign_key_constraint(:category_id)
+    |> foreign_key_constraint(:account_id)
+    |> foreign_key_constraint(:credit_card_id)
+  end
+end
