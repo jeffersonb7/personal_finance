@@ -5,9 +5,13 @@ defmodule FinVista.Application do
   @impl true
   def start(_type, _args) do
     children =
-      [FinVista.Repo] ++
+      [
+        FinVista.Repo,
+        FinVista.Security.RateLimiter
+      ] ++
         if Application.get_env(:fin_vista, :start_server, true) do
           port = Application.get_env(:fin_vista, :http_port, 4000)
+
           [
             FinVista.Projections.SnapshotWorker,
             {Bandit, plug: FinVistaWeb.Router, port: port}

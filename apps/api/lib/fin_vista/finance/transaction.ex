@@ -13,7 +13,7 @@ defmodule FinVista.Finance.Transaction do
     field :billing_month, :string
     field :installment_number, :integer
     field :external_id, :string
-    field :notes, :string
+    field :notes, FinVista.Ecto.EncryptedText
     field :tags, {:array, :string}, default: []
 
     belongs_to :user, FinVista.Accounts.User

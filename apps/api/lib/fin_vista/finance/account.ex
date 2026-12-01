@@ -5,7 +5,7 @@ defmodule FinVista.Finance.Account do
 
   schema "accounts" do
     field :name, :string
-    field :institution, :string
+    field :institution, FinVista.Ecto.EncryptedText
     field :type, :string
     field :balance_cents, :integer, default: 0
     field :annual_yield_bps, :integer, default: 0

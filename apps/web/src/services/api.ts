@@ -13,8 +13,6 @@ const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
   'http://localhost:4000/api/v1';
 
-const TOKEN_KEY = 'finvista_jwt_token';
-
 export interface AuthUser {
   id: string;
   email: string;
@@ -33,39 +31,22 @@ export class ApiError extends Error {
   }
 }
 
-export function getStoredToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function setStoredToken(token: string | null) {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // ignore storage errors
-  }
-}
-
 const toCents = (val: number) => Math.round(val * 100);
 const fromCents = (cents: number | null | undefined) => Math.round(cents || 0) / 100;
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init.headers as Record<string, string>),
   };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      credentials: 'include', // Sends HttpOnly session cookie securely (XSS-resistant)
+    });
   } catch {
     throw new ApiError(
       'Não foi possível conectar à API Elixir (verifique se o servidor está rodando na porta 4000).',
@@ -89,21 +70,23 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   async register(email: string, name: string, password: string) {
-    const res = await request<{ data: { user: AuthUser; token: string } }>('/auth/register', {
+    const res = await request<{ data: { user: AuthUser } }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({ email, name, password }),
     });
-    setStoredToken(res.data.token);
     return res.data.user;
   },
 
   async login(email: string, password: string) {
-    const res = await request<{ data: { user: AuthUser; token: string } }>('/auth/login', {
+    const res = await request<{ data: { user: AuthUser } }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    setStoredToken(res.data.token);
     return res.data.user;
+  },
+
+  async logout() {
+    await request('/auth/logout', { method: 'POST' });
   },
 
   async me() {

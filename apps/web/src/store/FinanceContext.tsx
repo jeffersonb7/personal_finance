@@ -10,7 +10,7 @@ import {
 } from '../types/finance';
 import { createSeedState } from '../data/seed';
 import { addMonthsToKey, computeBillingMonth, generateId } from '../engine/formatters';
-import { api, AuthUser, getStoredToken, setStoredToken } from '../services/api';
+import { api, AuthUser } from '../services/api';
 
 const STORAGE_KEY = 'finvista_state_v1';
 
@@ -101,9 +101,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
-  // Auto-restore session if JWT exists
+  // Auto-restore HttpOnly cookie session if active on the API
   useEffect(() => {
-    if (!getStoredToken()) return;
     api
       .me()
       .then((user) => {
@@ -111,7 +110,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return hydrateFromApi(user);
       })
       .catch(() => {
-        setStoredToken(null);
+        // stay in local demo mode if unauthenticated or offline
       });
   }, [hydrateFromApi]);
 
@@ -153,7 +152,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logout = () => {
-    setStoredToken(null);
+    void api.logout().catch(() => {});
     setAuthUser(null);
     setSavedScenarios([]);
     setApiError(null);

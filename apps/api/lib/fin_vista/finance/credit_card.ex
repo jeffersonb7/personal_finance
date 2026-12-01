@@ -5,7 +5,7 @@ defmodule FinVista.Finance.CreditCard do
 
   schema "credit_cards" do
     field :name, :string
-    field :institution, :string
+    field :institution, FinVista.Ecto.EncryptedText
     field :brand, :string, default: "Mastercard"
     field :limit_cents, :integer
     field :closing_day, :integer

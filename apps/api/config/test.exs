@@ -4,7 +4,9 @@ config :logger, level: :warning
 
 config :fin_vista,
   start_server: false,
-  jwt_secret: "finvista_test_secret_key_for_exunit_suite"
+  rate_limit_enabled: false,
+  jwt_secret: "finvista_test_secret_key_for_exunit_suite",
+  encryption_key: "finvista_test_aes256_key_32bytes"
 
 config :logger, level: :warning
 
