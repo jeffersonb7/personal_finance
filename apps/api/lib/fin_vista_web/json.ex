@@ -5,7 +5,9 @@ defmodule FinVistaWeb.JSON do
 
   import Plug.Conn
   alias FinVista.Accounts.User
-  alias FinVista.Finance.{Account, Category, CreditCard, InstallmentGroup, Transaction}
+  alias FinVista.Finance.{Account, Category, CreditCard, InstallmentGroup, RecurringRule, Transaction}
+  alias FinVista.Planning.FinancialGoal
+  alias FinVista.Projections.{BalanceSnapshot, Scenario}
 
   def send_json(conn, status, payload) do
     conn
@@ -149,6 +151,73 @@ defmodule FinVistaWeb.JSON do
       installment_number: t.installment_number,
       notes: t.notes,
       tags: t.tags
+    }
+  end
+
+  def recurring_rule(%RecurringRule{} = r) do
+    %{
+      id: r.id,
+      description: r.description,
+      amount_cents: r.amount_cents,
+      type: r.type,
+      frequency: r.frequency,
+      day_of_month: r.day_of_month,
+      start_date: r.start_date,
+      end_date: r.end_date,
+      is_fixed: r.is_fixed,
+      active: r.active,
+      category_id: r.category_id,
+      account_id: r.account_id,
+      credit_card_id: r.credit_card_id
+    }
+  end
+
+  def goal_enriched(%{
+        goal: %FinancialGoal{} = g,
+        remaining_cents: rem_cents,
+        progress_percent: pct,
+        estimated_months_remaining: est_months
+      }) do
+    %{
+      id: g.id,
+      name: g.name,
+      target_amount_cents: g.target_amount_cents,
+      current_amount_cents: g.current_amount_cents,
+      monthly_contribution_cents: g.monthly_contribution_cents,
+      deadline: g.deadline,
+      priority: g.priority,
+      color: g.color,
+      linked_account_id: g.linked_account_id,
+      remaining_cents: rem_cents,
+      progress_percent: pct,
+      estimated_months_remaining: est_months
+    }
+  end
+
+  def scenario(%Scenario{} = s) do
+    %{
+      id: s.id,
+      name: s.name,
+      income_delta_bps: s.income_delta_bps,
+      variable_expense_cut_bps: s.variable_expense_cut_bps,
+      extra_monthly_investment_cents: s.extra_monthly_investment_cents,
+      annual_investment_return_bps: s.annual_investment_return_bps,
+      annual_inflation_bps: s.annual_inflation_bps,
+      one_time_event_amount_cents: s.one_time_event_amount_cents,
+      one_time_event_month_offset: s.one_time_event_month_offset,
+      one_time_event_label: s.one_time_event_label,
+      income_pause_months: s.income_pause_months
+    }
+  end
+
+  def snapshot(%BalanceSnapshot{} = s) do
+    %{
+      id: s.id,
+      snapshot_date: s.snapshot_date,
+      liquid_balance_cents: s.liquid_balance_cents,
+      invested_balance_cents: s.invested_balance_cents,
+      debt_balance_cents: s.debt_balance_cents,
+      net_worth_cents: s.net_worth_cents
     }
   end
 end

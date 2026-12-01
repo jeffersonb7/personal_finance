@@ -1,10 +1,12 @@
 defmodule FinVistaWeb.ProtectedRouter do
   @moduledoc """
   Authenticated REST API v1 routes (strictly scoped to `conn.assigns.current_user`).
+  Covers FV-003 through FV-017.
   """
 
   use Plug.Router
-  alias FinVista.Finance
+  alias FinVista.{Finance, Planning, Projections}
+  alias FinVista.Finance.CSVImporter
   alias FinVistaWeb.JSON
 
   plug FinVistaWeb.Plugs.Authenticate
@@ -15,9 +17,29 @@ defmodule FinVistaWeb.ProtectedRouter do
     JSON.send_json(conn, 200, %{data: JSON.user(conn.assigns.current_user)})
   end
 
+  # ---- CATEGORIES & BUDGETS (FV-010) ----
   get "/categories" do
     cats = Finance.list_categories(conn.assigns.current_user.id)
     JSON.send_json(conn, 200, %{data: Enum.map(cats, &JSON.category/1)})
+  end
+
+  patch "/categories/:id" do
+    case Planning.update_category(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, cat} -> JSON.send_json(conn, 200, %{data: JSON.category(cat)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  get "/budgets" do
+    user_id = conn.assigns.current_user.id
+
+    overview =
+      case conn.query_params["month"] do
+        m when is_binary(m) and byte_size(m) == 7 -> Planning.budgets_overview(user_id, m)
+        _ -> Planning.budgets_overview(user_id)
+      end
+
+    JSON.send_json(conn, 200, %{data: overview})
   end
 
   # ---- ACCOUNTS (FV-004) ----
@@ -57,6 +79,7 @@ defmodule FinVistaWeb.ProtectedRouter do
   # ---- CREDIT CARDS (FV-005) ----
   get "/credit_cards" do
     user_id = conn.assigns.current_user.id
+
     opts =
       if month = conn.query_params["month"],
         do: [reference_month: month],
@@ -76,8 +99,11 @@ defmodule FinVistaWeb.ProtectedRouter do
       end
 
     case res do
-      {:ok, card_summary} -> JSON.send_json(conn, 200, %{data: JSON.credit_card_summary(card_summary)})
-      {:error, reason} -> JSON.send_error(conn, reason)
+      {:ok, card_summary} ->
+        JSON.send_json(conn, 200, %{data: JSON.credit_card_summary(card_summary)})
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
     end
   end
 
@@ -102,7 +128,17 @@ defmodule FinVistaWeb.ProtectedRouter do
     end
   end
 
-  # ---- TRANSACTIONS & INSTALLMENTS (FV-006 / FV-007) ----
+  # ---- TRANSACTIONS, INSTALLMENTS & CSV IMPORT (FV-006 / FV-007 / FV-009) ----
+  post "/transactions/import" do
+    account_id = conn.body_params["account_id"] || ""
+    csv = conn.body_params["csv"] || ""
+
+    case CSVImporter.import_csv(conn.assigns.current_user.id, account_id, csv) do
+      {:ok, report} -> JSON.send_json(conn, 200, %{data: report})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
   get "/transactions" do
     txs = Finance.list_transactions(conn.assigns.current_user.id, conn.query_params)
     JSON.send_json(conn, 200, %{data: Enum.map(txs, &JSON.transaction/1)})
@@ -149,7 +185,136 @@ defmodule FinVistaWeb.ProtectedRouter do
     end
   end
 
+  # ---- RECURRING RULES (FV-011) ----
+  get "/recurring_rules" do
+    rules = Planning.list_recurring_rules(conn.assigns.current_user.id)
+    JSON.send_json(conn, 200, %{data: Enum.map(rules, &JSON.recurring_rule/1)})
+  end
+
+  post "/recurring_rules" do
+    case Planning.create_recurring_rule(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, rule} -> JSON.send_json(conn, 201, %{data: JSON.recurring_rule(rule)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  patch "/recurring_rules/:id" do
+    case Planning.update_recurring_rule(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, rule} -> JSON.send_json(conn, 200, %{data: JSON.recurring_rule(rule)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/recurring_rules/:id" do
+    case Planning.delete_recurring_rule(conn.assigns.current_user.id, id) do
+      {:ok, _} -> send_resp(conn, 204, "")
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  # ---- FINANCIAL GOALS (FV-012) ----
+  get "/goals" do
+    goals = Planning.list_goals(conn.assigns.current_user.id)
+    JSON.send_json(conn, 200, %{data: Enum.map(goals, &JSON.goal_enriched/1)})
+  end
+
+  post "/goals" do
+    case Planning.create_goal(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, enriched} -> JSON.send_json(conn, 201, %{data: JSON.goal_enriched(enriched)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  patch "/goals/:id" do
+    case Planning.update_goal(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, enriched} -> JSON.send_json(conn, 200, %{data: JSON.goal_enriched(enriched)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/goals/:id" do
+    case Planning.delete_goal(conn.assigns.current_user.id, id) do
+      {:ok, _} -> send_resp(conn, 204, "")
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  # ---- PROJECTIONS & SCENARIOS (FV-013 / FV-014 / FV-015) ----
+  get "/projections/short_term" do
+    days = parse_pos_int(conn.query_params["days"], 30)
+    scenario_id = conn.query_params["scenario_id"]
+
+    result =
+      Projections.short_term_projection(conn.assigns.current_user.id,
+        days: days,
+        scenario: scenario_id
+      )
+
+    JSON.send_json(conn, 200, %{data: result})
+  end
+
+  get "/projections/long_term" do
+    months = parse_pos_int(conn.query_params["months"], 36)
+    scenario_id = conn.query_params["scenario_id"]
+
+    result =
+      Projections.long_term_projection(conn.assigns.current_user.id,
+        months: months,
+        scenario: scenario_id
+      )
+
+    JSON.send_json(conn, 200, %{data: result})
+  end
+
+  get "/scenarios" do
+    scenarios = Projections.list_scenarios(conn.assigns.current_user.id)
+    JSON.send_json(conn, 200, %{data: Enum.map(scenarios, &JSON.scenario/1)})
+  end
+
+  post "/scenarios" do
+    case Projections.create_scenario(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, scenario} -> JSON.send_json(conn, 201, %{data: JSON.scenario(scenario)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  patch "/scenarios/:id" do
+    case Projections.update_scenario(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, scenario} -> JSON.send_json(conn, 200, %{data: JSON.scenario(scenario)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/scenarios/:id" do
+    case Projections.delete_scenario(conn.assigns.current_user.id, id) do
+      {:ok, _} -> send_resp(conn, 204, "")
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  # ---- BALANCE SNAPSHOTS (FV-016) ----
+  get "/snapshots" do
+    snaps = Projections.list_snapshots(conn.assigns.current_user.id)
+    JSON.send_json(conn, 200, %{data: Enum.map(snaps, &JSON.snapshot/1)})
+  end
+
+  post "/snapshots/capture" do
+    case Projections.capture_snapshot_for_user(conn.assigns.current_user.id) do
+      {:ok, snap} -> JSON.send_json(conn, 201, %{data: JSON.snapshot(snap)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
   match _ do
     JSON.send_error(conn, :not_found)
+  end
+
+  defp parse_pos_int(nil, default), do: default
+
+  defp parse_pos_int(str, default) do
+    case Integer.parse(str) do
+      {n, ""} when n > 0 -> n
+      _ -> default
+    end
   end
 end

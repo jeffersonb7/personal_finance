@@ -8,7 +8,10 @@ defmodule FinVista.Application do
       [FinVista.Repo] ++
         if Application.get_env(:fin_vista, :start_server, true) do
           port = Application.get_env(:fin_vista, :http_port, 4000)
-          [{Bandit, plug: FinVistaWeb.Router, port: port}]
+          [
+            FinVista.Projections.SnapshotWorker,
+            {Bandit, plug: FinVistaWeb.Router, port: port}
+          ]
         else
           []
         end

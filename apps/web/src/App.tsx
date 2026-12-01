@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
 import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
+import { AuthModal } from './components/layout/AuthModal';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { ProjectionsView } from './components/projections/ProjectionsView';
 import { TransactionsView } from './components/transactions/TransactionsView';
@@ -9,11 +11,12 @@ import { AccountsCardsView } from './components/accounts/AccountsCardsView';
 import { PlanningView } from './components/budgets/PlanningView';
 
 const AppShell: React.FC = () => {
-  const { exportJSON, resetDemoData } = useFinance();
+  const { exportJSON, resetDemoData, authUser, isSyncing, apiError, clearApiError, logout } =
+    useFinance();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
 
-  // Keyboard shortcut Cmd/Ctrl + K for quick entry
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -48,9 +51,27 @@ const AppShell: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onOpenQuickAdd={() => setQuickAddOpen(true)}
+        onOpenAuth={() => setAuthOpen(true)}
         onExportJSON={handleExportJSON}
         onResetDemo={handleResetDemo}
+        authUser={authUser}
+        isSyncing={isSyncing}
+        onLogout={logout}
       />
+
+      {apiError && (
+        <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#FDF2F1] border border-[#EBC7C4] text-xs text-[#B4433B]">
+            <span>{apiError}</span>
+            <button
+              onClick={clearApiError}
+              className="p-1 rounded hover:bg-[#F8DFDC] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
         {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
@@ -63,6 +84,7 @@ const AppShell: React.FC = () => {
       </main>
 
       <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
     </div>
   );
 };

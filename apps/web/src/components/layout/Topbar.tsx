@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { Plus, Download, RotateCcw, MoreHorizontal, Menu, X } from 'lucide-react';
+import {
+  Plus,
+  Download,
+  RotateCcw,
+  MoreHorizontal,
+  Menu,
+  X,
+  Cloud,
+  LogOut,
+  RefreshCw,
+} from 'lucide-react';
+import { AuthUser } from '../../services/api';
 
 export type NavTab = 'dashboard' | 'projections' | 'transactions' | 'accounts' | 'planning';
 
@@ -7,8 +18,12 @@ interface TopbarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenQuickAdd: () => void;
+  onOpenAuth: () => void;
   onExportJSON: () => void;
   onResetDemo: () => void;
+  authUser: AuthUser | null;
+  isSyncing: boolean;
+  onLogout: () => void;
 }
 
 const NAV_ITEMS: { id: NavTab; label: string }[] = [
@@ -23,8 +38,12 @@ export const Topbar: React.FC<TopbarProps> = ({
   activeTab,
   onSelectTab,
   onOpenQuickAdd,
+  onOpenAuth,
   onExportJSON,
   onResetDemo,
+  authUser,
+  isSyncing,
+  onLogout,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -32,7 +51,6 @@ export const Topbar: React.FC<TopbarProps> = ({
   return (
     <header className="sticky top-0 z-30 bg-[#F8F8F6]/90 backdrop-blur-md border-b border-[#EAEAE6]">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        {/* Minimalist Brand Mark (no AI sparkles) */}
         <div className="flex items-center gap-3">
           <button
             onClick={() => setMobileNavOpen((v) => !v)}
@@ -43,7 +61,7 @@ export const Topbar: React.FC<TopbarProps> = ({
           </button>
           <button
             onClick={() => onSelectTab('dashboard')}
-            className="flex items-center gap-2.5 cursor-pointer group"
+            className="flex items-center gap-2.5 cursor-pointer"
           >
             <span className="h-7 w-7 rounded-lg bg-[#1F2937] flex items-center justify-center">
               <span className="h-2.5 w-2.5 rounded-xs bg-[#F8F8F6] rotate-45 block" />
@@ -54,7 +72,6 @@ export const Topbar: React.FC<TopbarProps> = ({
           </button>
         </div>
 
-        {/* Center Minimal Navigation */}
         <nav className="hidden md:flex items-center gap-1 h-full">
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -75,8 +92,26 @@ export const Topbar: React.FC<TopbarProps> = ({
           })}
         </nav>
 
-        {/* Right Actions */}
         <div className="flex items-center gap-2 relative">
+          {authUser ? (
+            <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#EDF6F2] text-[#1F6E52] text-[11px] font-medium">
+              {isSyncing ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1F6E52]" />
+              )}
+              <span className="max-w-28 truncate">{authUser.name}</span>
+            </div>
+          ) : (
+            <button
+              onClick={onOpenAuth}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#E5E5E0] hover:bg-[#F2F2EE] text-[#3F3F46] text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Cloud className="h-3.5 w-3.5 text-[#63636B]" />
+              Conectar API
+            </button>
+          )}
+
           <button
             onClick={onOpenQuickAdd}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium transition-colors cursor-pointer"
@@ -96,7 +131,30 @@ export const Topbar: React.FC<TopbarProps> = ({
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-11 z-20 w-52 rounded-xl bg-white border border-[#EAEAE6] shadow-lg shadow-black/5 py-1.5">
+              <div className="absolute right-0 top-11 z-20 w-56 rounded-xl bg-white border border-[#EAEAE6] shadow-lg shadow-black/5 py-1.5">
+                {!authUser ? (
+                  <button
+                    onClick={() => {
+                      onOpenAuth();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#18181B] hover:bg-[#F5F5F2] cursor-pointer"
+                  >
+                    <Cloud className="h-3.5 w-3.5 text-[#2B5F8A]" />
+                    Entrar / Conectar API Elixir
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      onLogout();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#B4433B] hover:bg-[#FDF2F1] cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Desconectar ({authUser.email})
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     onExportJSON();
@@ -107,23 +165,24 @@ export const Topbar: React.FC<TopbarProps> = ({
                   <Download className="h-3.5 w-3.5 text-[#63636B]" />
                   Exportar backup (JSON)
                 </button>
-                <button
-                  onClick={() => {
-                    onResetDemo();
-                    setMenuOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#B4433B] hover:bg-[#FDF2F1] cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Restaurar dados demo
-                </button>
+                {!authUser && (
+                  <button
+                    onClick={() => {
+                      onResetDemo();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#B4433B] hover:bg-[#FDF2F1] cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restaurar dados demo
+                  </button>
+                )}
               </div>
             </>
           )}
         </div>
       </div>
 
-      {/* Mobile Nav Dropdown */}
       {mobileNavOpen && (
         <div className="md:hidden border-t border-[#EAEAE6] bg-white px-4 py-2 space-y-1">
           {NAV_ITEMS.map((item) => {

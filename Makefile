@@ -30,10 +30,16 @@ db-down:
 api-setup:
 	cd apps/api && mix setup
 
+api-dev:
+	cd apps/api && mix run --no-halt
+
+api-test:
+	cd apps/api && mix test
+
 api-migrate:
 	cd apps/api && mix ecto.migrate
 
 api-reset:
 	cd apps/api && mix ecto.reset
 
-test: web-test
+test: web-test api-test

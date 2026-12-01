@@ -1,0 +1,417 @@
+import {
+  Account,
+  Category,
+  CreditCard,
+  FinanceState,
+  FinancialGoal,
+  RecurringRule,
+  ScenarioConfig,
+  Transaction,
+} from '../types/finance';
+
+const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
+  'http://localhost:4000/api/v1';
+
+const TOKEN_KEY = 'finvista_jwt_token';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  currency: string;
+  safety_threshold_cents: number;
+}
+
+export class ApiError extends Error {
+  status: number;
+  details?: unknown;
+  constructor(message: string, status: number, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const toCents = (val: number) => Math.round(val * 100);
+const fromCents = (cents: number | null | undefined) => Math.round(cents || 0) / 100;
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(init.headers as Record<string, string>),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(
+      'Não foi possível conectar à API Elixir (verifique se o servidor está rodando na porta 4000).',
+      0
+    );
+  }
+
+  if (res.status === 204) {
+    return undefined as unknown as T;
+  }
+
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail =
+      json?.errors?.detail ||
+      (json?.errors ? JSON.stringify(json.errors) : `Erro HTTP ${res.status}`);
+    throw new ApiError(detail, res.status, json?.errors);
+  }
+  return json as T;
+}
+
+export const api = {
+  async register(email: string, name: string, password: string) {
+    const res = await request<{ data: { user: AuthUser; token: string } }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, name, password }),
+    });
+    setStoredToken(res.data.token);
+    return res.data.user;
+  },
+
+  async login(email: string, password: string) {
+    const res = await request<{ data: { user: AuthUser; token: string } }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    setStoredToken(res.data.token);
+    return res.data.user;
+  },
+
+  async me() {
+    const res = await request<{ data: AuthUser }>('/auth/me');
+    return res.data;
+  },
+
+  async fetchFullState(user: AuthUser): Promise<{ state: FinanceState; scenarios: ScenarioConfig[] }> {
+    const [catsRes, accsRes, cardsRes, txsRes, rulesRes, goalsRes, scensRes] = await Promise.all([
+      request<{ data: any[] }>('/categories'),
+      request<{ data: any[] }>('/accounts'),
+      request<{ data: any[] }>('/credit_cards'),
+      request<{ data: any[] }>('/transactions'),
+      request<{ data: any[] }>('/recurring_rules'),
+      request<{ data: any[] }>('/goals'),
+      request<{ data: any[] }>('/scenarios'),
+    ]);
+
+    const categories: Category[] = catsRes.data.map((c) => ({
+      id: c.id,
+      name: c.name,
+      type: c.type,
+      bucket: c.bucket,
+      color: c.color,
+      icon: c.icon,
+      monthlyBudget: fromCents(c.monthly_budget_cents),
+    }));
+
+    const accounts: Account[] = accsRes.data.map((a) => ({
+      id: a.id,
+      name: a.name,
+      institution: a.institution,
+      type: a.type,
+      balance: fromCents(a.balance_cents),
+      color: a.color,
+      annualYieldRate: a.annual_yield_bps ? a.annual_yield_bps / 100 : undefined,
+      includeInLiquidity: a.include_in_liquidity,
+    }));
+
+    const creditCards: CreditCard[] = cardsRes.data.map((c) => ({
+      id: c.id,
+      name: c.name,
+      institution: c.institution,
+      brand: c.brand,
+      limit: fromCents(c.limit_cents),
+      closingDay: c.closing_day,
+      dueDay: c.due_day,
+      color: c.color,
+      defaultAccountId: c.default_payment_account_id || accounts[0]?.id || '',
+    }));
+
+    const transactions: Transaction[] = txsRes.data.map((t) => ({
+      id: t.id,
+      description: t.description,
+      amount: fromCents(t.amount_cents),
+      type: t.type,
+      date: t.occurred_on,
+      categoryId: t.category_id,
+      accountId: t.account_id || undefined,
+      toAccountId: t.to_account_id || undefined,
+      creditCardId: t.credit_card_id || undefined,
+      billingMonth: t.billing_month || undefined,
+      status: t.status,
+      installmentGroupId: t.installment_group_id || undefined,
+      installmentNumber: t.installment_number || undefined,
+      notes: t.notes || undefined,
+      tags: t.tags || [],
+    }));
+
+    const recurringRules: RecurringRule[] = rulesRes.data.map((r) => ({
+      id: r.id,
+      description: r.description,
+      amount: fromCents(r.amount_cents),
+      type: r.type,
+      categoryId: r.category_id,
+      accountId: r.account_id || undefined,
+      creditCardId: r.credit_card_id || undefined,
+      frequency: r.frequency,
+      dayOfMonth: r.day_of_month,
+      startDate: r.start_date,
+      endDate: r.end_date || undefined,
+      active: r.active,
+      isFixed: r.is_fixed,
+    }));
+
+    const goals: FinancialGoal[] = goalsRes.data.map((g) => ({
+      id: g.id,
+      name: g.name,
+      targetAmount: fromCents(g.target_amount_cents),
+      currentAmount: fromCents(g.current_amount_cents),
+      monthlyContribution: fromCents(g.monthly_contribution_cents),
+      deadline: g.deadline,
+      color: g.color,
+      priority: g.priority,
+    }));
+
+    const scenarios: ScenarioConfig[] = scensRes.data.map((s) => ({
+      id: s.id,
+      name: s.name,
+      incomeDeltaPercent: s.income_delta_bps / 100,
+      variableExpenseCutPercent: s.variable_expense_cut_bps / 100,
+      extraMonthlyInvestment: fromCents(s.extra_monthly_investment_cents),
+      annualInvestmentReturn: s.annual_investment_return_bps / 100,
+      annualInflationRate: s.annual_inflation_bps / 100,
+      oneTimeEventAmount: fromCents(s.one_time_event_amount_cents),
+      oneTimeEventMonthOffset: s.one_time_event_month_offset,
+      oneTimeEventLabel: s.one_time_event_label || 'Evento extraordinário',
+      incomePauseMonths: s.income_pause_months,
+      safetyThreshold: fromCents(user.safety_threshold_cents),
+    }));
+
+    return {
+      state: {
+        accounts,
+        creditCards,
+        categories,
+        transactions,
+        recurringRules,
+        goals,
+        safetyThreshold: fromCents(user.safety_threshold_cents),
+      },
+      scenarios,
+    };
+  },
+
+  createAccount(acc: Omit<Account, 'id'>) {
+    return request('/accounts', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: acc.name,
+        institution: acc.institution,
+        type: acc.type,
+        balance_cents: toCents(acc.balance),
+        annual_yield_bps: Math.round((acc.annualYieldRate || 0) * 100),
+        include_in_liquidity: acc.includeInLiquidity,
+        color: acc.color,
+      }),
+    });
+  },
+
+  updateAccountBalance(id: string, balance: number) {
+    return request(`/accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ balance_cents: toCents(balance) }),
+    });
+  },
+
+  archiveAccount(id: string) {
+    return request(`/accounts/${id}`, { method: 'DELETE' });
+  },
+
+  createCreditCard(card: Omit<CreditCard, 'id'>) {
+    return request('/credit_cards', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: card.name,
+        institution: card.institution,
+        brand: card.brand,
+        limit_cents: toCents(card.limit),
+        closing_day: card.closingDay,
+        due_day: card.dueDay,
+        color: card.color,
+        default_payment_account_id: card.defaultAccountId || null,
+      }),
+    });
+  },
+
+  archiveCreditCard(id: string) {
+    return request(`/credit_cards/${id}`, { method: 'DELETE' });
+  },
+
+  createTransaction(input: {
+    description: string;
+    amount: number;
+    type: Transaction['type'];
+    date: string;
+    categoryId: string;
+    accountId?: string;
+    toAccountId?: string;
+    creditCardId?: string;
+    status: Transaction['status'];
+    installments?: number;
+    notes?: string;
+  }) {
+    return request('/transactions', {
+      method: 'POST',
+      body: JSON.stringify({
+        description: input.description,
+        amount_cents: toCents(input.amount),
+        type: input.type,
+        occurred_on: input.date,
+        category_id: input.categoryId,
+        account_id: input.accountId || null,
+        to_account_id: input.toAccountId || null,
+        credit_card_id: input.creditCardId || null,
+        status: input.status,
+        total_installments: input.installments && input.installments > 1 ? input.installments : undefined,
+        notes: input.notes,
+      }),
+    });
+  },
+
+  updateTransactionStatus(id: string, status: Transaction['status']) {
+    return request(`/transactions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  deleteTransaction(id: string, deleteGroup = false) {
+    return request(`/transactions/${id}${deleteGroup ? '?delete_group=true' : ''}`, {
+      method: 'DELETE',
+    });
+  },
+
+  importCSV(accountId: string, csv: string) {
+    return request<{ data: { imported: number; duplicates_skipped: number; errors: unknown[] } }>(
+      '/transactions/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({ account_id: accountId, csv }),
+      }
+    );
+  },
+
+  updateCategoryBudget(categoryId: string, monthlyBudget: number) {
+    return request(`/categories/${categoryId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ monthly_budget_cents: toCents(monthlyBudget) }),
+    });
+  },
+
+  createRecurringRule(rule: Omit<RecurringRule, 'id'>) {
+    return request('/recurring_rules', {
+      method: 'POST',
+      body: JSON.stringify({
+        description: rule.description,
+        amount_cents: toCents(rule.amount),
+        type: rule.type,
+        category_id: rule.categoryId,
+        account_id: rule.accountId || null,
+        credit_card_id: rule.creditCardId || null,
+        frequency: rule.frequency,
+        day_of_month: rule.dayOfMonth,
+        start_date: rule.startDate,
+        end_date: rule.endDate || null,
+        is_fixed: rule.isFixed,
+        active: rule.active,
+      }),
+    });
+  },
+
+  toggleRecurringRule(id: string, active: boolean) {
+    return request(`/recurring_rules/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ active }),
+    });
+  },
+
+  deleteRecurringRule(id: string) {
+    return request(`/recurring_rules/${id}`, { method: 'DELETE' });
+  },
+
+  createGoal(goal: Omit<FinancialGoal, 'id'>) {
+    return request('/goals', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: goal.name,
+        target_amount_cents: toCents(goal.targetAmount),
+        current_amount_cents: toCents(goal.currentAmount),
+        monthly_contribution_cents: toCents(goal.monthlyContribution),
+        deadline: goal.deadline,
+        color: goal.color,
+        priority: goal.priority,
+      }),
+    });
+  },
+
+  updateGoalProgress(id: string, currentAmount: number) {
+    return request(`/goals/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ current_amount_cents: toCents(currentAmount) }),
+    });
+  },
+
+  deleteGoal(id: string) {
+    return request(`/goals/${id}`, { method: 'DELETE' });
+  },
+
+  createScenario(sc: Omit<ScenarioConfig, 'id'>) {
+    return request('/scenarios', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: sc.name,
+        income_delta_bps: Math.round(sc.incomeDeltaPercent * 100),
+        variable_expense_cut_bps: Math.round(sc.variableExpenseCutPercent * 100),
+        extra_monthly_investment_cents: toCents(sc.extraMonthlyInvestment),
+        annual_investment_return_bps: Math.round(sc.annualInvestmentReturn * 100),
+        annual_inflation_bps: Math.round(sc.annualInflationRate * 100),
+        one_time_event_amount_cents: toCents(sc.oneTimeEventAmount),
+        one_time_event_month_offset: sc.oneTimeEventMonthOffset,
+        one_time_event_label: sc.oneTimeEventLabel,
+        income_pause_months: sc.incomePauseMonths,
+      }),
+    });
+  },
+
+  deleteScenario(id: string) {
+    return request(`/scenarios/${id}`, { method: 'DELETE' });
+  },
+};

@@ -1,14 +1,16 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   Account,
   CreditCard,
   FinanceState,
   FinancialGoal,
   RecurringRule,
+  ScenarioConfig,
   Transaction,
 } from '../types/finance';
 import { createSeedState } from '../data/seed';
 import { addMonthsToKey, computeBillingMonth, generateId } from '../engine/formatters';
+import { api, AuthUser, getStoredToken, setStoredToken } from '../services/api';
 
 const STORAGE_KEY = 'finvista_state_v1';
 
@@ -28,6 +30,17 @@ interface AddTransactionInput {
 
 interface FinanceContextValue {
   state: FinanceState;
+  authUser: AuthUser | null;
+  isSyncing: boolean;
+  apiError: string | null;
+  savedScenarios: ScenarioConfig[];
+  clearApiError: () => void;
+  login: (email: string, password: string) => Promise<void>;
+  register: (email: string, name: string, password: string) => Promise<void>;
+  logout: () => void;
+  refreshFromApi: () => Promise<void>;
+  saveScenario: (scenario: Omit<ScenarioConfig, 'id'>) => Promise<void>;
+  deleteSavedScenario: (id: string) => Promise<void>;
   addTransaction: (input: AddTransactionInput) => void;
   deleteTransaction: (id: string, deleteInstallmentGroup?: boolean) => void;
   toggleTransactionStatus: (id: string) => void;
@@ -69,16 +82,109 @@ function loadInitialState(): FinanceState {
 
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<FinanceState>(loadInitialState);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [savedScenarios, setSavedScenarios] = useState<ScenarioConfig[]>([]);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
+  const hydrateFromApi = useCallback(async (user: AuthUser) => {
+    setIsSyncing(true);
+    try {
+      const { state: remoteState, scenarios } = await api.fetchFullState(user);
+      setState(remoteState);
+      setSavedScenarios(scenarios);
+      setApiError(null);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Erro ao sincronizar com a API');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  // Auto-restore session if JWT exists
   useEffect(() => {
+    if (!getStoredToken()) return;
+    api
+      .me()
+      .then((user) => {
+        setAuthUser(user);
+        return hydrateFromApi(user);
+      })
+      .catch(() => {
+        setStoredToken(null);
+      });
+  }, [hydrateFromApi]);
+
+  // Persist local demo state when not authenticated
+  useEffect(() => {
+    if (authUser) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // ignore quota errors
     }
-  }, [state]);
+  }, [state, authUser]);
+
+  const runRemoteMutation = useCallback(
+    (action: () => Promise<unknown>) => {
+      if (!authUser) return false;
+      setIsSyncing(true);
+      action()
+        .then(() => hydrateFromApi(authUser))
+        .catch((err) => {
+          setApiError(err instanceof Error ? err.message : 'Erro ao salvar na API');
+          setIsSyncing(false);
+        });
+      return true;
+    },
+    [authUser, hydrateFromApi]
+  );
+
+  const login = async (email: string, password: string) => {
+    const user = await api.login(email, password);
+    setAuthUser(user);
+    await hydrateFromApi(user);
+  };
+
+  const register = async (email: string, name: string, password: string) => {
+    const user = await api.register(email, name, password);
+    setAuthUser(user);
+    await hydrateFromApi(user);
+  };
+
+  const logout = () => {
+    setStoredToken(null);
+    setAuthUser(null);
+    setSavedScenarios([]);
+    setApiError(null);
+    setState(loadInitialState());
+  };
+
+  const refreshFromApi = async () => {
+    if (authUser) await hydrateFromApi(authUser);
+  };
+
+  const saveScenario = async (scenario: Omit<ScenarioConfig, 'id'>) => {
+    if (authUser) {
+      await api.createScenario(scenario);
+      await hydrateFromApi(authUser);
+    } else {
+      setSavedScenarios((prev) => [{ ...scenario, id: generateId('scen') }, ...prev]);
+    }
+  };
+
+  const deleteSavedScenario = async (id: string) => {
+    if (authUser) {
+      await api.deleteScenario(id);
+      await hydrateFromApi(authUser);
+    } else {
+      setSavedScenarios((prev) => prev.filter((s) => s.id !== id));
+    }
+  };
 
   const addTransaction = (input: AddTransactionInput) => {
+    if (runRemoteMutation(() => api.createTransaction(input))) return;
+
     setState((prev) => {
       const totalInst = Math.max(1, input.installments || 1);
       const newTxs: Transaction[] = [];
@@ -125,7 +231,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
         newTxs.push(tx);
 
-        // Update account balance immediately if cleared
         if (input.status === 'cleared' && input.accountId) {
           updatedAccounts = updatedAccounts.map((acc) => {
             if (acc.id === input.accountId) {
@@ -149,6 +254,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteTransaction = (id: string, deleteInstallmentGroup = false) => {
+    if (runRemoteMutation(() => api.deleteTransaction(id, deleteInstallmentGroup))) return;
+
     setState((prev) => {
       const target = prev.transactions.find((t) => t.id === id);
       if (!target) return prev;
@@ -161,7 +268,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       let updatedAccounts = [...prev.accounts];
-      // Revert balance if cleared non-card transaction
       if (!target.creditCardId && target.status === 'cleared' && target.accountId) {
         updatedAccounts = updatedAccounts.map((acc) => {
           if (acc.id === target.accountId) {
@@ -184,11 +290,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const toggleTransactionStatus = (id: string) => {
-    setState((prev) => {
-      const target = prev.transactions.find((t) => t.id === id);
-      if (!target) return prev;
-      const nextStatus: Transaction['status'] = target.status === 'cleared' ? 'pending' : 'cleared';
+    const target = state.transactions.find((t) => t.id === id);
+    if (!target) return;
+    const nextStatus: Transaction['status'] = target.status === 'cleared' ? 'pending' : 'cleared';
 
+    if (runRemoteMutation(() => api.updateTransactionStatus(id, nextStatus))) return;
+
+    setState((prev) => {
       let updatedAccounts = [...prev.accounts];
       if (!target.creditCardId && target.accountId) {
         updatedAccounts = updatedAccounts.map((acc) => {
@@ -210,6 +318,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addAccount = (acc: Omit<Account, 'id'>) => {
+    if (runRemoteMutation(() => api.createAccount(acc))) return;
     setState((prev) => ({
       ...prev,
       accounts: [...prev.accounts, { ...acc, id: generateId('acc') }],
@@ -217,6 +326,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateAccountBalance = (id: string, balance: number) => {
+    if (runRemoteMutation(() => api.updateAccountBalance(id, balance))) return;
     setState((prev) => ({
       ...prev,
       accounts: prev.accounts.map((a) => (a.id === id ? { ...a, balance } : a)),
@@ -224,6 +334,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteAccount = (id: string) => {
+    if (runRemoteMutation(() => api.archiveAccount(id))) return;
     setState((prev) => ({
       ...prev,
       accounts: prev.accounts.filter((a) => a.id !== id),
@@ -231,6 +342,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addCreditCard = (card: Omit<CreditCard, 'id'>) => {
+    if (runRemoteMutation(() => api.createCreditCard(card))) return;
     setState((prev) => ({
       ...prev,
       creditCards: [...prev.creditCards, { ...card, id: generateId('cc') }],
@@ -238,6 +350,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCreditCard = (id: string) => {
+    if (runRemoteMutation(() => api.archiveCreditCard(id))) return;
     setState((prev) => ({
       ...prev,
       creditCards: prev.creditCards.filter((c) => c.id !== id),
@@ -245,6 +358,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateCategoryBudget = (categoryId: string, monthlyBudget: number) => {
+    if (runRemoteMutation(() => api.updateCategoryBudget(categoryId, monthlyBudget))) return;
     setState((prev) => ({
       ...prev,
       categories: prev.categories.map((c) =>
@@ -254,6 +368,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addRecurringRule = (rule: Omit<RecurringRule, 'id'>) => {
+    if (runRemoteMutation(() => api.createRecurringRule(rule))) return;
     setState((prev) => ({
       ...prev,
       recurringRules: [...prev.recurringRules, { ...rule, id: generateId('rec') }],
@@ -261,6 +376,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const toggleRecurringRule = (id: string) => {
+    const existing = state.recurringRules.find((r) => r.id === id);
+    if (!existing) return;
+    if (runRemoteMutation(() => api.toggleRecurringRule(id, !existing.active))) return;
     setState((prev) => ({
       ...prev,
       recurringRules: prev.recurringRules.map((r) =>
@@ -270,6 +388,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteRecurringRule = (id: string) => {
+    if (runRemoteMutation(() => api.deleteRecurringRule(id))) return;
     setState((prev) => ({
       ...prev,
       recurringRules: prev.recurringRules.filter((r) => r.id !== id),
@@ -277,6 +396,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addGoal = (goal: Omit<FinancialGoal, 'id'>) => {
+    if (runRemoteMutation(() => api.createGoal(goal))) return;
     setState((prev) => ({
       ...prev,
       goals: [...prev.goals, { ...goal, id: generateId('goal') }],
@@ -284,13 +404,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateGoalProgress = (id: string, currentAmount: number) => {
+    if (runRemoteMutation(() => api.updateGoalProgress(id, currentAmount))) return;
     setState((prev) => ({
       ...prev,
-      goals: prev.goals.map((g) => (g.id === id ? { ...g, currentAmount: Math.max(0, currentAmount) } : g)),
+      goals: prev.goals.map((g) =>
+        g.id === id ? { ...g, currentAmount: Math.max(0, currentAmount) } : g
+      ),
     }));
   };
 
   const deleteGoal = (id: string) => {
+    if (runRemoteMutation(() => api.deleteGoal(id))) return;
     setState((prev) => ({
       ...prev,
       goals: prev.goals.filter((g) => g.id !== id),
@@ -302,6 +426,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const importCSVTransactions = (csvText: string, accountId: string): number => {
+    if (authUser) {
+      runRemoteMutation(() => api.importCSV(accountId, csvText));
+      return 1;
+    }
+
     const lines = csvText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -310,7 +439,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const imported: Transaction[] = [];
     for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(/[;,]/).map((c) => c.replace(/^"|"$/g, '').trim());
+      const delim = lines[i].includes(';') ? ';' : ',';
+      const cols = lines[i].split(delim).map((c) => c.replace(/^"|"$/g, '').trim());
       if (cols.length < 3) continue;
       const [rawDate, desc, rawVal] = cols;
       const normalizedVal = parseFloat(rawVal.replace(/\./g, '').replace(',', '.'));
@@ -367,6 +497,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     <FinanceContext.Provider
       value={{
         state,
+        authUser,
+        isSyncing,
+        apiError,
+        savedScenarios,
+        clearApiError: () => setApiError(null),
+        login,
+        register,
+        logout,
+        refreshFromApi,
+        saveScenario,
+        deleteSavedScenario,
         addTransaction,
         deleteTransaction,
         toggleTransactionStatus,

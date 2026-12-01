@@ -24,7 +24,8 @@ import { Money } from '../ui/Money';
 type HorizonMode = 'short' | 'long';
 
 export const ProjectionsView: React.FC = () => {
-  const { state, setSafetyThreshold } = useFinance();
+  const { state, setSafetyThreshold, savedScenarios, saveScenario, deleteSavedScenario } =
+    useFinance();
   const [mode, setMode] = useState<HorizonMode>('long');
   const [shortDays, setShortDays] = useState<30 | 60 | 90>(90);
   const [longMonths, setLongMonths] = useState<12 | 24 | 36 | 60>(36);
@@ -208,7 +209,48 @@ export const ProjectionsView: React.FC = () => {
             <RotateCcw className="h-3 w-3" /> Limpar
           </button>
         )}
+        <button
+          onClick={() => {
+            const name = window.prompt('Nome para salvar este cenário:', scenario.name);
+            if (name && name.trim()) {
+              const { id: _id, ...rest } = scenario;
+              void saveScenario({ ...rest, name: name.trim() });
+            }
+          }}
+          className="ml-auto px-3 py-1.5 rounded-lg bg-[#F2F2EE] hover:bg-[#E7E7E2] text-[#18181B] text-xs font-medium cursor-pointer"
+        >
+          Salvar cenário
+        </button>
       </div>
+
+      {savedScenarios.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-[#94949C]">Salvos:</span>
+          {savedScenarios.map((sc) => (
+            <div
+              key={sc.id}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF4F9] border border-[#D3E2EE] text-xs text-[#2B5F8A]"
+            >
+              <button
+                onClick={() => {
+                  setActivePreset(sc.id);
+                  setScenario(sc);
+                }}
+                className="font-medium cursor-pointer"
+              >
+                {sc.name}
+              </button>
+              <button
+                onClick={() => void deleteSavedScenario(sc.id)}
+                className="text-[#63636B] hover:text-[#B4433B] cursor-pointer"
+                title="Excluir cenário"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Unified Summary Bar */}
       <div className="rounded-2xl bg-white border border-[#EAEAE6] p-5 grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 sm:divide-x sm:divide-[#EAEAE6]">
