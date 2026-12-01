@@ -4,9 +4,14 @@ defmodule FinVista.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      FinVista.Repo
-    ]
+    children =
+      [FinVista.Repo] ++
+        if Application.get_env(:fin_vista, :start_server, true) do
+          port = Application.get_env(:fin_vista, :http_port, 4000)
+          [{Bandit, plug: FinVistaWeb.Router, port: port}]
+        else
+          []
+        end
 
     opts = [strategy: :one_for_one, name: FinVista.Supervisor]
     Supervisor.start_link(children, opts)

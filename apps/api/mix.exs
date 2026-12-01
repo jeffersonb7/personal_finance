@@ -16,7 +16,7 @@ defmodule FinVista.MixProject do
   def application do
     [
       mod: {FinVista.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      extra_applications: [:logger, :runtime_tools, :crypto]
     ]
   end
 
@@ -27,7 +27,9 @@ defmodule FinVista.MixProject do
     [
       {:ecto_sql, "~> 3.12"},
       {:postgrex, ">= 0.0.0"},
-      {:jason, "~> 1.4"}
+      {:jason, "~> 1.4"},
+      {:plug, "~> 1.16"},
+      {:bandit, "~> 1.5"}
     ]
   end
 

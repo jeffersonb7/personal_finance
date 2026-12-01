@@ -4,6 +4,7 @@ defmodule FinVista.Accounts.User do
   schema "users" do
     field :email, :string
     field :name, :string
+    field :password, :string, virtual: true, redact: true
     field :password_hash, :string, redact: true
     field :currency, :string, default: "BRL"
     field :safety_threshold_cents, :integer, default: 500_000
