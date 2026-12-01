@@ -31,6 +31,7 @@ interface AddTransactionInput {
 interface FinanceContextValue {
   state: FinanceState;
   authUser: AuthUser | null;
+  authChecked: boolean;
   isSyncing: boolean;
   apiError: string | null;
   savedScenarios: ScenarioConfig[];
@@ -80,9 +81,20 @@ function loadInitialState(): FinanceState {
   return createSeedState();
 }
 
+const EMPTY_STATE: FinanceState = {
+  accounts: [],
+  creditCards: [],
+  categories: [],
+  transactions: [],
+  recurringRules: [],
+  goals: [],
+  safetyThreshold: 5000,
+};
+
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<FinanceState>(loadInitialState);
+  const [state, setState] = useState<FinanceState>(EMPTY_STATE);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [savedScenarios, setSavedScenarios] = useState<ScenarioConfig[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -101,7 +113,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
-  // Auto-restore HttpOnly cookie session if active on the API
+  // Mandatory session check via HttpOnly cookie on boot
   useEffect(() => {
     api
       .me()
@@ -110,7 +122,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return hydrateFromApi(user);
       })
       .catch(() => {
-        // stay in local demo mode if unauthenticated or offline
+        setAuthUser(null);
+        setState(EMPTY_STATE);
+      })
+      .finally(() => {
+        setAuthChecked(true);
       });
   }, [hydrateFromApi]);
 
@@ -156,7 +172,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setAuthUser(null);
     setSavedScenarios([]);
     setApiError(null);
-    setState(loadInitialState());
+    setState(EMPTY_STATE);
   };
 
   const refreshFromApi = async () => {
@@ -497,6 +513,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         state,
         authUser,
+        authChecked,
         isSyncing,
         apiError,
         savedScenarios,

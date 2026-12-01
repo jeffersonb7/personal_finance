@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
 import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
-import { AuthModal } from './components/layout/AuthModal';
+import { AuthScreen } from './components/layout/AuthScreen';
 import { DashboardView } from './components/dashboard/DashboardView';
 
 const ProjectionsView = lazy(() =>
@@ -26,13 +26,13 @@ const TabFallback: React.FC = () => (
 );
 
 const AppShell: React.FC = () => {
-  const { exportJSON, resetDemoData, authUser, isSyncing, apiError, clearApiError, logout } =
+  const { exportJSON, authUser, authChecked, isSyncing, apiError, clearApiError, logout } =
     useFinance();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [authOpen, setAuthOpen] = useState(false);
 
   useEffect(() => {
+    if (!authUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -41,7 +41,19 @@ const AppShell: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [authUser]);
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#F8F8F6] flex items-center justify-center text-xs text-[#94949C]">
+        Verificando sessão...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <AuthScreen />;
+  }
 
   const handleExportJSON = () => {
     const data = exportJSON();
@@ -54,21 +66,15 @@ const AppShell: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const handleResetDemo = () => {
-    if (window.confirm('Restaurar os dados de demonstração originais?')) {
-      resetDemoData();
-    }
-  };
-
   return (
     <div className="min-h-screen bg-[#F8F8F6] text-[#18181B] flex flex-col">
       <Topbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onOpenQuickAdd={() => setQuickAddOpen(true)}
-        onOpenAuth={() => setAuthOpen(true)}
+        onOpenAuth={() => {}}
         onExportJSON={handleExportJSON}
-        onResetDemo={handleResetDemo}
+        onResetDemo={() => {}}
         authUser={authUser}
         isSyncing={isSyncing}
         onLogout={logout}
@@ -101,7 +107,6 @@ const AppShell: React.FC = () => {
       </main>
 
       <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
-      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
     </div>
   );
 };
