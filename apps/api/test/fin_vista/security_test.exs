@@ -124,15 +124,72 @@ defmodule FinVista.SecurityTest do
       assert me_conn.status == 200
       assert Jason.decode!(me_conn.resp_body)["data"]["email"] == "cookie@finvista.app"
 
-      # Logout clears the cookie
-      logout_conn = json_req(:post, "/api/v1/auth/logout", nil)
+      # Logout clears the cookie AND revokes the JWT jti immediately
+      logout_conn =
+        conn(:post, "/api/v1/auth/logout")
+        |> put_req_cookie("finvista_session", cookie.value)
+        |> Router.call(@opts)
+
       assert logout_conn.status == 204
       assert logout_conn.resp_cookies["finvista_session"].max_age == 0
+
+      # Replaying the revoked JWT after logout must return 401
+      replay_conn =
+        conn(:get, "/api/v1/auth/me")
+        |> put_req_header("authorization", "Bearer #{cookie.value}")
+        |> Router.call(@opts)
+
+      assert replay_conn.status == 401
     end
 
-    test "blocks brute-force auth attempts with 429 Too Many Requests" do
+    test "blocks cross-tenant FK injection (category_id) and malformed UUIDs with 404" do
+      reg_a =
+        json_req(:post, "/api/v1/auth/register", %{
+          email: "fk_a@finvista.app",
+          name: "A",
+          password: "password123"
+        })
+
+      reg_b =
+        json_req(:post, "/api/v1/auth/register", %{
+          email: "fk_b@finvista.app",
+          name: "B",
+          password: "password123"
+        })
+
+      token_a = Jason.decode!(reg_a.resp_body)["data"]["token"]
+      token_b = Jason.decode!(reg_b.resp_body)["data"]["token"]
+      auth_a = [{"authorization", "Bearer #{token_a}"}]
+      auth_b = [{"authorization", "Bearer #{token_b}"}]
+
+      cat_a = hd(Jason.decode!(json_req(:get, "/api/v1/categories", nil, auth_a).resp_body)["data"])
+
+      # User B tries to create a transaction referencing User A's category_id -> 404
+      idor_res =
+        json_req(
+          :post,
+          "/api/v1/transactions",
+          %{
+            description: "IDOR attempt",
+            amount_cents: 1_000,
+            type: "expense",
+            occurred_on: "2026-05-15",
+            category_id: cat_a["id"]
+          },
+          auth_b
+        )
+
+      assert idor_res.status == 404
+
+      # Malformed UUID returns 404 cleanly (not 500 CastError)
+      bad_uuid = json_req(:get, "/api/v1/transactions/not-a-valid-uuid", nil, auth_b)
+      assert bad_uuid.status == 404
+    end
+
+    test "blocks brute-force auth attempts with 429 even when X-Forwarded-For is spoofed" do
       Application.put_env(:fin_vista, :rate_limit_enabled, true)
       Application.put_env(:fin_vista, :auth_rate_limit, 3)
+      Application.put_env(:fin_vista, :trust_proxy, false)
       RateLimiter.reset()
 
       on_exit(fn ->
@@ -141,12 +198,20 @@ defmodule FinVista.SecurityTest do
         RateLimiter.reset()
       end)
 
-      for _ <- 1..3 do
-        res = json_req(:post, "/api/v1/auth/login", %{email: "x@x.com", password: "bad"})
+      for i <- 1..3 do
+        res =
+          json_req(:post, "/api/v1/auth/login", %{email: "x@x.com", password: "bad"}, [
+            {"x-forwarded-for", "203.0.113.#{i}"}
+          ])
+
         assert res.status == 401
       end
 
-      blocked = json_req(:post, "/api/v1/auth/login", %{email: "x@x.com", password: "bad"})
+      blocked =
+        json_req(:post, "/api/v1/auth/login", %{email: "x@x.com", password: "bad"}, [
+          {"x-forwarded-for", "203.0.113.99"}
+        ])
+
       assert blocked.status == 429
       assert get_resp_header(blocked, "retry-after") != []
     end

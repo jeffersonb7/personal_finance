@@ -41,9 +41,13 @@ defmodule FinVistaWeb.Plugs.RateLimit do
   end
 
   defp client_ip(conn) do
-    case get_req_header(conn, "x-forwarded-for") do
-      [forwarded | _] -> forwarded |> String.split(",") |> hd() |> String.trim()
-      _ -> conn.remote_ip |> :inet.ntoa() |> to_string()
+    if Application.get_env(:fin_vista, :trust_proxy, false) do
+      case get_req_header(conn, "x-forwarded-for") do
+        [forwarded | _] -> forwarded |> String.split(",") |> hd() |> String.trim()
+        _ -> conn.remote_ip |> :inet.ntoa() |> to_string()
+      end
+    else
+      conn.remote_ip |> :inet.ntoa() |> to_string()
     end
   end
 end

@@ -7,7 +7,8 @@ defmodule FinVista.Application do
     children =
       [
         FinVista.Repo,
-        FinVista.Security.RateLimiter
+        FinVista.Security.RateLimiter,
+        FinVista.Security.TokenBlacklist
       ] ++
         if Application.get_env(:fin_vista, :start_server, true) do
           port = Application.get_env(:fin_vista, :http_port, 4000)

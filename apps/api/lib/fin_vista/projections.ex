@@ -28,7 +28,9 @@ defmodule FinVista.Projections do
   end
 
   def get_scenario(user_id, id) do
-    Repo.one(from s in Scenario, where: s.user_id == ^user_id and s.id == ^id)
+    if is_binary(id) and byte_size(id) == 36 and match?({:ok, _}, Ecto.UUID.cast(id)) do
+      Repo.one(from s in Scenario, where: s.user_id == ^user_id and s.id == ^id)
+    end
   end
 
   def create_scenario(user_id, attrs) do

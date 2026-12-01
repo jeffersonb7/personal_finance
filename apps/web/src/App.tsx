@@ -1,14 +1,29 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
 import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
 import { AuthModal } from './components/layout/AuthModal';
 import { DashboardView } from './components/dashboard/DashboardView';
-import { ProjectionsView } from './components/projections/ProjectionsView';
-import { TransactionsView } from './components/transactions/TransactionsView';
-import { AccountsCardsView } from './components/accounts/AccountsCardsView';
-import { PlanningView } from './components/budgets/PlanningView';
+
+const ProjectionsView = lazy(() =>
+  import('./components/projections/ProjectionsView').then((m) => ({ default: m.ProjectionsView }))
+);
+const TransactionsView = lazy(() =>
+  import('./components/transactions/TransactionsView').then((m) => ({
+    default: m.TransactionsView,
+  }))
+);
+const AccountsCardsView = lazy(() =>
+  import('./components/accounts/AccountsCardsView').then((m) => ({ default: m.AccountsCardsView }))
+);
+const PlanningView = lazy(() =>
+  import('./components/budgets/PlanningView').then((m) => ({ default: m.PlanningView }))
+);
+
+const TabFallback: React.FC = () => (
+  <div className="py-16 text-center text-xs text-[#94949C]">Carregando...</div>
+);
 
 const AppShell: React.FC = () => {
   const { exportJSON, resetDemoData, authUser, isSyncing, apiError, clearApiError, logout } =
@@ -74,13 +89,15 @@ const AppShell: React.FC = () => {
       )}
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
-        {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
-        {activeTab === 'projections' && <ProjectionsView />}
-        {activeTab === 'transactions' && (
-          <TransactionsView onOpenQuickAdd={() => setQuickAddOpen(true)} />
-        )}
-        {activeTab === 'accounts' && <AccountsCardsView />}
-        {activeTab === 'planning' && <PlanningView />}
+        <Suspense fallback={<TabFallback />}>
+          {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
+          {activeTab === 'projections' && <ProjectionsView />}
+          {activeTab === 'transactions' && (
+            <TransactionsView onOpenQuickAdd={() => setQuickAddOpen(true)} />
+          )}
+          {activeTab === 'accounts' && <AccountsCardsView />}
+          {activeTab === 'planning' && <PlanningView />}
+        </Suspense>
       </main>
 
       <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />

@@ -152,6 +152,7 @@ export const api = {
       status: t.status,
       installmentGroupId: t.installment_group_id || undefined,
       installmentNumber: t.installment_number || undefined,
+      totalInstallments: t.total_installments || undefined,
       notes: t.notes || undefined,
       tags: t.tags || [],
     }));

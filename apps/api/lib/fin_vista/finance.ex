@@ -25,6 +25,12 @@ defmodule FinVista.Finance do
     )
   end
 
+  def get_category(user_id, category_id) do
+    if valid_uuid?(category_id) do
+      Repo.one(from c in Category, where: c.user_id == ^user_id and c.id == ^category_id)
+    end
+  end
+
   # ============================================================================
   # ACCOUNTS (FV-004)
   # ============================================================================
@@ -46,7 +52,9 @@ defmodule FinVista.Finance do
   end
 
   def get_account(user_id, account_id) do
-    Repo.one(from a in Account, where: a.user_id == ^user_id and a.id == ^account_id)
+    if valid_uuid?(account_id) do
+      Repo.one(from a in Account, where: a.user_id == ^user_id and a.id == ^account_id)
+    end
   end
 
   def create_account(user_id, attrs) do
@@ -123,7 +131,9 @@ defmodule FinVista.Finance do
   end
 
   def get_credit_card(user_id, card_id) do
-    Repo.one(from c in CreditCard, where: c.user_id == ^user_id and c.id == ^card_id)
+    if valid_uuid?(card_id) do
+      Repo.one(from c in CreditCard, where: c.user_id == ^user_id and c.id == ^card_id)
+    end
   end
 
   def get_credit_card_with_summary(user_id, card_id, ref_month \\ Billing.current_month_key()) do
@@ -134,20 +144,26 @@ defmodule FinVista.Finance do
   end
 
   def create_credit_card(user_id, attrs) do
-    %CreditCard{}
-    |> CreditCard.changeset(Map.put(stringify_keys(attrs), "user_id", user_id))
-    |> Repo.insert()
+    params = stringify_keys(attrs)
+
+    with :ok <- verify_account_ownership(user_id, params["default_payment_account_id"]) do
+      %CreditCard{}
+      |> CreditCard.changeset(Map.put(params, "user_id", user_id))
+      |> Repo.insert()
+    end
   end
 
   def update_credit_card(user_id, card_id, attrs) do
-    case get_credit_card(user_id, card_id) do
-      nil ->
-        {:error, :not_found}
+    params = Map.delete(stringify_keys(attrs), "user_id")
 
-      %CreditCard{} = card ->
-        card
-        |> CreditCard.changeset(Map.delete(stringify_keys(attrs), "user_id"))
-        |> Repo.update()
+    with %CreditCard{} = card <- get_credit_card(user_id, card_id),
+         :ok <- verify_account_ownership(user_id, params["default_payment_account_id"]) do
+      card
+      |> CreditCard.changeset(params)
+      |> Repo.update()
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 
@@ -210,6 +226,7 @@ defmodule FinVista.Finance do
     total_amount_cents = parse_int(params["amount_cents"] || params["total_amount_cents"])
 
     with %CreditCard{} = card <- get_credit_card(user_id, card_id),
+         :ok <- verify_category_ownership(user_id, params["category_id"]),
          {:ok, purchase_date} <- parse_date(params["occurred_on"] || params["purchase_date"]),
          true <- is_integer(total_installments) and total_installments in 2..48,
          true <- is_integer(total_amount_cents) and total_amount_cents > 0 do
@@ -284,7 +301,8 @@ defmodule FinVista.Finance do
     base =
       from t in Transaction,
         where: t.user_id == ^user_id,
-        order_by: [desc: t.occurred_on, desc: t.inserted_at]
+        order_by: [desc: t.occurred_on, desc: t.inserted_at],
+        preload: [:installment_group]
 
     base
     |> maybe_filter_type(params["type"])
@@ -299,7 +317,13 @@ defmodule FinVista.Finance do
   end
 
   def get_transaction(user_id, tx_id) do
-    Repo.one(from t in Transaction, where: t.user_id == ^user_id and t.id == ^tx_id)
+    if valid_uuid?(tx_id) do
+      Repo.one(
+        from t in Transaction,
+          where: t.user_id == ^user_id and t.id == ^tx_id,
+          preload: [:installment_group]
+      )
+    end
   end
 
   def create_transaction(user_id, attrs) do
@@ -318,6 +342,7 @@ defmodule FinVista.Finance do
 
   defp create_single_transaction(user_id, params) do
     with {:ok, enriched} <- enrich_credit_card_billing(user_id, params),
+         :ok <- verify_category_ownership(user_id, enriched["category_id"]),
          :ok <- verify_account_ownership(user_id, enriched["account_id"]),
          :ok <- verify_account_ownership(user_id, enriched["to_account_id"]) do
       changeset = Transaction.changeset(%Transaction{}, Map.put(enriched, "user_id", user_id))
@@ -329,7 +354,7 @@ defmodule FinVista.Finance do
       end)
       |> Repo.transaction()
       |> case do
-        {:ok, %{transaction: tx}} -> {:ok, tx}
+        {:ok, %{transaction: tx}} -> {:ok, Repo.preload(tx, :installment_group)}
         {:error, :transaction, changeset, _} -> {:error, changeset}
         {:error, _step, reason, _} -> {:error, reason}
       end
@@ -337,28 +362,32 @@ defmodule FinVista.Finance do
   end
 
   def update_transaction(user_id, tx_id, attrs) do
-    case get_transaction(user_id, tx_id) do
-      nil ->
-        {:error, :not_found}
+    params = Map.delete(stringify_keys(attrs), "user_id")
 
-      %Transaction{} = old_tx ->
-        params = Map.delete(stringify_keys(attrs), "user_id")
-        changeset = Transaction.changeset(old_tx, params)
+    with %Transaction{} = old_tx <- get_transaction(user_id, tx_id),
+         :ok <- verify_category_ownership(user_id, params["category_id"]),
+         :ok <- verify_account_ownership(user_id, params["account_id"]),
+         :ok <- verify_account_ownership(user_id, params["to_account_id"]),
+         :ok <- verify_card_ownership(user_id, params["credit_card_id"]) do
+      changeset = Transaction.changeset(old_tx, params)
 
-        Multi.new()
-        |> Multi.run(:revert_old_balance, fn repo, _ ->
-          apply_balance_effect(repo, old_tx, -1)
-        end)
-        |> Multi.update(:transaction, changeset)
-        |> Multi.run(:apply_new_balance, fn repo, %{transaction: new_tx} ->
-          apply_balance_effect(repo, new_tx, 1)
-        end)
-        |> Repo.transaction()
-        |> case do
-          {:ok, %{transaction: tx}} -> {:ok, tx}
-          {:error, :transaction, changeset, _} -> {:error, changeset}
-          {:error, _step, reason, _} -> {:error, reason}
-        end
+      Multi.new()
+      |> Multi.run(:revert_old_balance, fn repo, _ ->
+        apply_balance_effect(repo, old_tx, -1)
+      end)
+      |> Multi.update(:transaction, changeset)
+      |> Multi.run(:apply_new_balance, fn repo, %{transaction: new_tx} ->
+        apply_balance_effect(repo, new_tx, 1)
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{transaction: tx}} -> {:ok, Repo.preload(tx, :installment_group)}
+        {:error, :transaction, changeset, _} -> {:error, changeset}
+        {:error, _step, reason, _} -> {:error, reason}
+      end
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 
@@ -464,6 +493,31 @@ defmodule FinVista.Finance do
       _ -> :ok
     end
   end
+
+  defp verify_category_ownership(_user_id, nil), do: :ok
+  defp verify_category_ownership(_user_id, ""), do: :ok
+
+  defp verify_category_ownership(user_id, category_id) do
+    case get_category(user_id, category_id) do
+      nil -> {:error, :not_found}
+      _ -> :ok
+    end
+  end
+
+  defp verify_card_ownership(_user_id, nil), do: :ok
+  defp verify_card_ownership(_user_id, ""), do: :ok
+
+  defp verify_card_ownership(user_id, card_id) do
+    case get_credit_card(user_id, card_id) do
+      nil -> {:error, :not_found}
+      _ -> :ok
+    end
+  end
+
+  defp valid_uuid?(id) when is_binary(id) and byte_size(id) == 36,
+    do: match?({:ok, _}, Ecto.UUID.cast(id))
+
+  defp valid_uuid?(_), do: false
 
   defp maybe_filter_type(q, type) when type in ~w(income expense transfer),
     do: where(q, [t], t.type == ^type)

@@ -8,6 +8,7 @@ defmodule FinVista.Planning do
 
   import Ecto.Query
   alias FinVista.Repo
+  alias FinVista.Finance
   alias FinVista.Finance.{Billing, Category, RecurringRule, Transaction}
   alias FinVista.Planning.FinancialGoal
 
@@ -16,7 +17,7 @@ defmodule FinVista.Planning do
   # ============================================================================
 
   def update_category(user_id, category_id, attrs) do
-    case Repo.one(from c in Category, where: c.user_id == ^user_id and c.id == ^category_id) do
+    case Finance.get_category(user_id, category_id) do
       nil ->
         {:error, :not_found}
 
@@ -134,24 +135,36 @@ defmodule FinVista.Planning do
   end
 
   def get_recurring_rule(user_id, id) do
-    Repo.one(from r in RecurringRule, where: r.user_id == ^user_id and r.id == ^id)
+    if valid_uuid?(id) do
+      Repo.one(from r in RecurringRule, where: r.user_id == ^user_id and r.id == ^id)
+    end
   end
 
   def create_recurring_rule(user_id, attrs) do
-    %RecurringRule{}
-    |> RecurringRule.changeset(Map.put(stringify_keys(attrs), "user_id", user_id))
-    |> Repo.insert()
+    params = stringify_keys(attrs)
+
+    with :ok <- verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
+         :ok <- verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
+         :ok <- verify_fk(Finance.get_credit_card(user_id, params["credit_card_id"]), params["credit_card_id"]) do
+      %RecurringRule{}
+      |> RecurringRule.changeset(Map.put(params, "user_id", user_id))
+      |> Repo.insert()
+    end
   end
 
   def update_recurring_rule(user_id, id, attrs) do
-    case get_recurring_rule(user_id, id) do
-      nil ->
-        {:error, :not_found}
+    params = Map.delete(stringify_keys(attrs), "user_id")
 
-      %RecurringRule{} = rule ->
-        rule
-        |> RecurringRule.changeset(Map.delete(stringify_keys(attrs), "user_id"))
-        |> Repo.update()
+    with %RecurringRule{} = rule <- get_recurring_rule(user_id, id),
+         :ok <- verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
+         :ok <- verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
+         :ok <- verify_fk(Finance.get_credit_card(user_id, params["credit_card_id"]), params["credit_card_id"]) do
+      rule
+      |> RecurringRule.changeset(params)
+      |> Repo.update()
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 
@@ -176,32 +189,40 @@ defmodule FinVista.Planning do
   end
 
   def get_goal(user_id, id) do
-    Repo.one(from g in FinancialGoal, where: g.user_id == ^user_id and g.id == ^id)
+    if valid_uuid?(id) do
+      Repo.one(from g in FinancialGoal, where: g.user_id == ^user_id and g.id == ^id)
+    end
   end
 
   def create_goal(user_id, attrs) do
-    %FinancialGoal{}
-    |> FinancialGoal.changeset(Map.put(stringify_keys(attrs), "user_id", user_id))
-    |> Repo.insert()
-    |> case do
-      {:ok, goal} -> {:ok, enrich_goal(goal)}
-      error -> error
+    params = stringify_keys(attrs)
+
+    with :ok <- verify_fk(Finance.get_account(user_id, params["linked_account_id"]), params["linked_account_id"]) do
+      %FinancialGoal{}
+      |> FinancialGoal.changeset(Map.put(params, "user_id", user_id))
+      |> Repo.insert()
+      |> case do
+        {:ok, goal} -> {:ok, enrich_goal(goal)}
+        error -> error
+      end
     end
   end
 
   def update_goal(user_id, id, attrs) do
-    case get_goal(user_id, id) do
-      nil ->
-        {:error, :not_found}
+    params = Map.delete(stringify_keys(attrs), "user_id")
 
-      %FinancialGoal{} = goal ->
-        goal
-        |> FinancialGoal.changeset(Map.delete(stringify_keys(attrs), "user_id"))
-        |> Repo.update()
-        |> case do
-          {:ok, updated} -> {:ok, enrich_goal(updated)}
-          error -> error
-        end
+    with %FinancialGoal{} = goal <- get_goal(user_id, id),
+         :ok <- verify_fk(Finance.get_account(user_id, params["linked_account_id"]), params["linked_account_id"]) do
+      goal
+      |> FinancialGoal.changeset(params)
+      |> Repo.update()
+      |> case do
+        {:ok, updated} -> {:ok, enrich_goal(updated)}
+        error -> error
+      end
+    else
+      nil -> {:error, :not_found}
+      error -> error
     end
   end
 
@@ -236,6 +257,16 @@ defmodule FinVista.Planning do
       estimated_months_remaining: estimated_months
     }
   end
+
+  defp verify_fk(_found, nil), do: :ok
+  defp verify_fk(_found, ""), do: :ok
+  defp verify_fk(nil, _id), do: {:error, :not_found}
+  defp verify_fk(_, _id), do: :ok
+
+  defp valid_uuid?(id) when is_binary(id) and byte_size(id) == 36,
+    do: match?({:ok, _}, Ecto.UUID.cast(id))
+
+  defp valid_uuid?(_), do: false
 
   defp stringify_keys(map) when is_map(map) do
     Map.new(map, fn

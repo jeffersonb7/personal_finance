@@ -63,6 +63,16 @@ defmodule FinVistaWeb.Router do
   end
 
   post "/api/v1/auth/logout" do
+    conn = fetch_cookies(conn)
+
+    token =
+      case get_req_header(conn, "authorization") do
+        ["Bearer " <> t] -> t
+        _ -> conn.req_cookies[@cookie_name]
+      end
+
+    Token.revoke(token)
+
     conn
     |> delete_resp_cookie(@cookie_name, cookie_opts())
     |> send_resp(204, "")

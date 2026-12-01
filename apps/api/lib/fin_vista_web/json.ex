@@ -4,6 +4,7 @@ defmodule FinVistaWeb.JSON do
   """
 
   import Plug.Conn
+  require Logger
   alias FinVista.Accounts.User
   alias FinVista.Finance.{Account, Category, CreditCard, InstallmentGroup, RecurringRule, Transaction}
   alias FinVista.Planning.FinancialGoal
@@ -41,7 +42,8 @@ defmodule FinVistaWeb.JSON do
   end
 
   def send_error(conn, reason) do
-    send_json(conn, 400, %{errors: %{detail: inspect(reason)}})
+    Logger.warning("Unhandled API error: #{inspect(reason)}")
+    send_json(conn, 400, %{errors: %{detail: "Não foi possível processar a requisição"}})
   end
 
   def user(%User{} = u) do
@@ -135,6 +137,12 @@ defmodule FinVistaWeb.JSON do
   end
 
   def transaction(%Transaction{} = t) do
+    total_installments =
+      case t.installment_group do
+        %InstallmentGroup{total_installments: n} -> n
+        _ -> nil
+      end
+
     %{
       id: t.id,
       description: t.description,
@@ -149,6 +157,7 @@ defmodule FinVistaWeb.JSON do
       credit_card_id: t.credit_card_id,
       installment_group_id: t.installment_group_id,
       installment_number: t.installment_number,
+      total_installments: total_installments,
       notes: t.notes,
       tags: t.tags
     }
