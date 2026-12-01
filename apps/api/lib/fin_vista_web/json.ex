@@ -31,20 +31,55 @@ defmodule FinVistaWeb.JSON do
   end
 
   def send_error(conn, %Ecto.Changeset{} = changeset) do
-    errors =
+    fields =
       Ecto.Changeset.traverse_errors(changeset, fn {msg, opts} ->
-        Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
-          opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
-        end)
+        translate_ecto_error(msg, opts)
       end)
 
-    send_json(conn, 422, %{errors: errors})
+    detail =
+      fields
+      |> Enum.map(fn {field, msgs} -> "#{translate_field(field)}: #{Enum.join(msgs, ", ")}" end)
+      |> Enum.join(" · ")
+
+    send_json(conn, 422, %{errors: %{detail: detail, fields: fields}})
   end
 
   def send_error(conn, reason) do
     Logger.warning("Unhandled API error: #{inspect(reason)}")
     send_json(conn, 400, %{errors: %{detail: "Não foi possível processar a requisição"}})
   end
+
+  defp translate_ecto_error("has already been taken", _opts), do: "já está cadastrado"
+  defp translate_ecto_error("can't be blank", _opts), do: "é obrigatório"
+  defp translate_ecto_error("has invalid format", _opts), do: "formato inválido"
+  defp translate_ecto_error("is invalid", _opts), do: "valor inválido"
+
+  defp translate_ecto_error("should be at least %{count} character(s)", opts),
+    do: "deve ter no mínimo #{Keyword.get(opts, :count)} caracteres"
+
+  defp translate_ecto_error("should be at most %{count} character(s)", opts),
+    do: "deve ter no máximo #{Keyword.get(opts, :count)} caracteres"
+
+  defp translate_ecto_error("must be greater than %{number}", opts),
+    do: "deve ser maior que #{Keyword.get(opts, :number)}"
+
+  defp translate_ecto_error("must be greater than or equal to %{number}", opts),
+    do: "deve ser maior ou igual a #{Keyword.get(opts, :number)}"
+
+  defp translate_ecto_error(msg, opts) do
+    Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
+      opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
+    end)
+  end
+
+  defp translate_field(:email), do: "E-mail"
+  defp translate_field(:password), do: "Senha"
+  defp translate_field(:name), do: "Nome"
+  defp translate_field(:amount_cents), do: "Valor"
+  defp translate_field(:limit_cents), do: "Limite"
+  defp translate_field(:closing_day), do: "Dia de fechamento"
+  defp translate_field(:due_day), do: "Dia de vencimento"
+  defp translate_field(other), do: other |> Atom.to_string() |> String.replace("_", " ") |> String.capitalize()
 
   def user(%User{} = u) do
     %{

@@ -23,16 +23,47 @@ export interface AuthUser {
 
 export class ApiError extends Error {
   status: number;
-  details?: unknown;
-  constructor(message: string, status: number, details?: unknown) {
+  fieldErrors: Record<string, string[]>;
+  constructor(message: string, status: number, fieldErrors: Record<string, string[]> = {}) {
     super(message);
     this.status = status;
-    this.details = details;
+    this.fieldErrors = fieldErrors;
   }
 }
 
 const toCents = (val: number) => Math.round(val * 100);
 const fromCents = (cents: number | null | undefined) => Math.round(cents || 0) / 100;
+
+function extractFriendlyError(json: any, status: number): {
+  message: string;
+  fieldErrors: Record<string, string[]>;
+} {
+  const errs = json?.errors;
+  if (!errs || typeof errs !== 'object') {
+    return { message: `Não foi possível concluir a solicitação (erro ${status}).`, fieldErrors: {} };
+  }
+
+  const fieldErrors: Record<string, string[]> =
+    errs.fields && typeof errs.fields === 'object' ? errs.fields : {};
+
+  if (typeof errs.detail === 'string' && errs.detail.trim()) {
+    return { message: errs.detail, fieldErrors };
+  }
+
+  // Fallback for flat field error maps
+  const flatFields: Record<string, string[]> = {};
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(errs)) {
+    if (Array.isArray(v)) {
+      flatFields[k] = v.map(String);
+      parts.push(`${k}: ${v.join(', ')}`);
+    }
+  }
+  return {
+    message: parts.length > 0 ? parts.join(' · ') : `Erro na solicitação (${status}).`,
+    fieldErrors: Object.keys(fieldErrors).length > 0 ? fieldErrors : flatFields,
+  };
+}
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
@@ -49,7 +80,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     });
   } catch {
     throw new ApiError(
-      'Não foi possível conectar à API Elixir (verifique se o servidor está rodando na porta 4000).',
+      'Não foi possível conectar ao servidor. Verifique se a API está ativa e tente novamente.',
       0
     );
   }
@@ -60,10 +91,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail =
-      json?.errors?.detail ||
-      (json?.errors ? JSON.stringify(json.errors) : `Erro HTTP ${res.status}`);
-    throw new ApiError(detail, res.status, json?.errors);
+    const { message, fieldErrors } = extractFriendlyError(json, res.status);
+    throw new ApiError(message, res.status, fieldErrors);
   }
   return json as T;
 }
