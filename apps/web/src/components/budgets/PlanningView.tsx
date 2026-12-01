@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Plus, Trash2, ToggleLeft, ToggleRight } from 'lucide-react';
+import { Check, CheckCircle2, Plus, Trash2, ToggleLeft, ToggleRight, X } from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
 import { formatBRL, formatDateBR, formatPercent, getMonthKey, toISODate } from '../../engine/formatters';
 import { RecurrenceFrequency } from '../../types/finance';
@@ -17,6 +17,10 @@ export const PlanningView: React.FC = () => {
   } = useFinance();
 
   const [subTab, setSubTab] = useState<'budgets' | 'recurring' | 'goals'>('budgets');
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
+  const [editingBudgetVal, setEditingBudgetVal] = useState('');
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [editingGoalVal, setEditingGoalVal] = useState('');
 
   const [recDesc, setRecDesc] = useState('');
   const [recAmount, setRecAmount] = useState('');
@@ -248,21 +252,62 @@ export const PlanningView: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    <button
-                      onClick={() => {
-                        const val = window.prompt(
-                          `Definir orçamento mensal para "${cat.name}" (R$):`,
-                          String(budget)
-                        );
-                        if (val !== null) {
-                          const num = parseFloat(val.replace(',', '.'));
-                          if (!Number.isNaN(num)) updateCategoryBudget(cat.id, num);
-                        }
-                      }}
-                      className="text-xs text-[#94949C] hover:text-[#18181B] cursor-pointer"
-                    >
-                      Editar teto
-                    </button>
+                    {editingBudgetId === cat.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const num = parseFloat(editingBudgetVal.replace(',', '.'));
+                          if (!Number.isNaN(num) && num >= 0) {
+                            updateCategoryBudget(cat.id, num);
+                          }
+                          setEditingBudgetId(null);
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <div className="relative">
+                          <span className="text-[11px] text-[#94949C] absolute left-2 top-1/2 -translate-y-1/2">
+                            R$
+                          </span>
+                          <input
+                            autoFocus
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={editingBudgetVal}
+                            onChange={(e) => setEditingBudgetVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingBudgetId(null);
+                            }}
+                            className="w-28 pl-7 pr-2 py-1 rounded-lg bg-[#F8F8F6] border border-[#2B5F8A] text-xs text-[#18181B] tabular-nums outline-none"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          title="Salvar teto"
+                          className="p-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingBudgetId(null)}
+                          title="Cancelar"
+                          className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#F2F2EE] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setEditingBudgetId(cat.id);
+                          setEditingBudgetVal(String(budget));
+                        }}
+                        className="text-xs text-[#94949C] hover:text-[#18181B] cursor-pointer"
+                      >
+                        Editar teto
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-baseline justify-between text-xs tabular-nums">
@@ -490,21 +535,60 @@ export const PlanningView: React.FC = () => {
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => {
-                      const val = window.prompt(
-                        `Atualizar valor acumulado para "${goal.name}" (R$):`,
-                        String(goal.currentAmount)
-                      );
-                      if (val !== null) {
-                        const num = parseFloat(val.replace(',', '.'));
-                        if (!Number.isNaN(num)) updateGoalProgress(goal.id, num);
-                      }
-                    }}
-                    className="w-full py-2 rounded-lg bg-[#F8F8F6] hover:bg-[#EFEFEA] border border-[#EAEAE6] text-xs font-medium text-[#18181B] transition-colors cursor-pointer"
-                  >
-                    Atualizar progresso
-                  </button>
+                  {editingGoalId === goal.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const num = parseFloat(editingGoalVal.replace(',', '.'));
+                        if (!Number.isNaN(num) && num >= 0) {
+                          updateGoalProgress(goal.id, num);
+                        }
+                        setEditingGoalId(null);
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <div className="relative flex-1">
+                        <span className="text-[11px] text-[#94949C] absolute left-2.5 top-1/2 -translate-y-1/2">
+                          R$
+                        </span>
+                        <input
+                          autoFocus
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={editingGoalVal}
+                          onChange={(e) => setEditingGoalVal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setEditingGoalId(null);
+                          }}
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#F8F8F6] border border-[#2B5F8A] text-xs text-[#18181B] tabular-nums outline-none"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+                      >
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingGoalId(null)}
+                        className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#F2F2EE] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setEditingGoalId(goal.id);
+                        setEditingGoalVal(String(goal.currentAmount));
+                      }}
+                      className="w-full py-2 rounded-lg bg-[#F8F8F6] hover:bg-[#EFEFEA] border border-[#EAEAE6] text-xs font-medium text-[#18181B] transition-colors cursor-pointer"
+                    >
+                      Atualizar progresso
+                    </button>
+                  )}
                 </div>
               );
             })}

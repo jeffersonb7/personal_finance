@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { RotateCcw } from 'lucide-react';
+import { Check, RotateCcw, X } from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
 import {
   DEFAULT_SCENARIO,
@@ -30,6 +30,8 @@ export const ProjectionsView: React.FC = () => {
   const [shortDays, setShortDays] = useState<30 | 60 | 90>(90);
   const [longMonths, setLongMonths] = useState<12 | 24 | 36 | 60>(36);
   const [activePreset, setActivePreset] = useState<string>('reset');
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [scenarioTitle, setScenarioTitle] = useState('');
   const [scenario, setScenario] = useState<ScenarioConfig>({
     ...DEFAULT_SCENARIO,
     safetyThreshold: state.safetyThreshold,
@@ -209,18 +211,57 @@ export const ProjectionsView: React.FC = () => {
             <RotateCcw className="h-3 w-3" /> Limpar
           </button>
         )}
-        <button
-          onClick={() => {
-            const name = window.prompt('Nome para salvar este cenário:', scenario.name);
-            if (name && name.trim()) {
-              const { id: _id, ...rest } = scenario;
-              void saveScenario({ ...rest, name: name.trim() });
-            }
-          }}
-          className="ml-auto px-3 py-1.5 rounded-lg bg-[#F2F2EE] hover:bg-[#E7E7E2] text-[#18181B] text-xs font-medium cursor-pointer"
-        >
-          Salvar cenário
-        </button>
+        {savingScenario ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (scenarioTitle.trim()) {
+                const { id: _id, ...rest } = scenario;
+                void saveScenario({ ...rest, name: scenarioTitle.trim() });
+              }
+              setSavingScenario(false);
+              setScenarioTitle('');
+            }}
+            className="ml-auto flex items-center gap-1.5"
+          >
+            <input
+              autoFocus
+              type="text"
+              placeholder="Nome do cenário"
+              value={scenarioTitle}
+              onChange={(e) => setScenarioTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSavingScenario(false);
+              }}
+              className="w-44 px-3 py-1.5 rounded-lg bg-white border border-[#2B5F8A] text-xs text-[#18181B] outline-none"
+            />
+            <button
+              type="submit"
+              className="p-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white cursor-pointer"
+              title="Confirmar"
+            >
+              <Check className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSavingScenario(false)}
+              className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#EFEFEA] cursor-pointer"
+              title="Cancelar"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        ) : (
+          <button
+            onClick={() => {
+              setScenarioTitle(scenario.name);
+              setSavingScenario(true);
+            }}
+            className="ml-auto px-3 py-1.5 rounded-lg bg-[#F2F2EE] hover:bg-[#E7E7E2] text-[#18181B] text-xs font-medium cursor-pointer"
+          >
+            Salvar cenário
+          </button>
+        )}
       </div>
 
       {savedScenarios.length > 0 && (

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CreditCard as CardIcon, Landmark, Plus, Trash2, TrendingUp, Wallet } from 'lucide-react';
+import { Check, CreditCard as CardIcon, Landmark, Plus, Trash2, TrendingUp, Wallet, X } from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
 import { getCardBillForMonth, getCardUsedLimit } from '../../engine/projections';
 import { addMonthsToKey, formatBRL, formatMonthLabel, getMonthKey } from '../../engine/formatters';
@@ -25,6 +25,8 @@ export const AccountsCardsView: React.FC = () => {
   } = useFinance();
 
   const [showAccForm, setShowAccForm] = useState(false);
+  const [editingAccId, setEditingAccId] = useState<string | null>(null);
+  const [editingAccBal, setEditingAccBal] = useState('');
   const [accName, setAccName] = useState('');
   const [accInst, setAccInst] = useState('');
   const [accType, setAccType] = useState<AccountType>('checking');
@@ -177,35 +179,75 @@ export const AccountsCardsView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between sm:justify-end gap-4">
-                  <Money
-                    value={isDebt ? -Math.abs(acc.balance) : acc.balance}
-                    size="lg"
-                    className={isDebt ? 'text-[#B4433B]' : 'text-[#18181B]'}
-                  />
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => {
-                        const val = window.prompt(
-                          `Atualizar saldo de "${acc.name}" (R$):`,
-                          String(acc.balance)
-                        );
-                        if (val !== null) {
-                          const parsed = parseFloat(val.replace(',', '.'));
-                          if (!Number.isNaN(parsed)) updateAccountBalance(acc.id, parsed);
-                        }
+                  {editingAccId === acc.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const parsed = parseFloat(editingAccBal.replace(',', '.'));
+                        if (!Number.isNaN(parsed)) updateAccountBalance(acc.id, parsed);
+                        setEditingAccId(null);
                       }}
-                      className="text-xs px-2.5 py-1 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#EFEFEA] cursor-pointer"
+                      className="flex items-center gap-1.5"
                     >
-                      Ajustar
-                    </button>
-                    <button
-                      onClick={() => deleteAccount(acc.id)}
-                      className="p-1.5 rounded-md text-[#94949C] opacity-40 group-hover:opacity-100 hover:text-[#B4433B] hover:bg-[#FDF2F1] cursor-pointer"
-                      title="Remover conta"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                      <div className="relative">
+                        <span className="text-[11px] text-[#94949C] absolute left-2.5 top-1/2 -translate-y-1/2">
+                          R$
+                        </span>
+                        <input
+                          autoFocus
+                          type="number"
+                          step="0.01"
+                          value={editingAccBal}
+                          onChange={(e) => setEditingAccBal(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setEditingAccId(null);
+                          }}
+                          className="w-32 pl-8 pr-2.5 py-1.5 rounded-lg bg-[#F8F8F6] border border-[#2B5F8A] text-xs text-[#18181B] tabular-nums outline-none"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        title="Salvar saldo"
+                        className="p-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingAccId(null)}
+                        title="Cancelar"
+                        className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#EFEFEA] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <Money
+                        value={isDebt ? -Math.abs(acc.balance) : acc.balance}
+                        size="lg"
+                        className={isDebt ? 'text-[#B4433B]' : 'text-[#18181B]'}
+                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => {
+                            setEditingAccId(acc.id);
+                            setEditingAccBal(String(acc.balance));
+                          }}
+                          className="text-xs px-2.5 py-1 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#EFEFEA] cursor-pointer"
+                        >
+                          Ajustar
+                        </button>
+                        <button
+                          onClick={() => deleteAccount(acc.id)}
+                          className="p-1.5 rounded-md text-[#94949C] opacity-40 group-hover:opacity-100 hover:text-[#B4433B] hover:bg-[#FDF2F1] cursor-pointer"
+                          title="Remover conta"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             );
