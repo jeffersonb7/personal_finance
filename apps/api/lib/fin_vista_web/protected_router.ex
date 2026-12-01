@@ -23,9 +23,23 @@ defmodule FinVistaWeb.ProtectedRouter do
     JSON.send_json(conn, 200, %{data: Enum.map(cats, &JSON.category/1)})
   end
 
+  post "/categories" do
+    case Planning.create_category(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, cat} -> JSON.send_json(conn, 201, %{data: JSON.category(cat)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
   patch "/categories/:id" do
     case Planning.update_category(conn.assigns.current_user.id, id, conn.body_params) do
       {:ok, cat} -> JSON.send_json(conn, 200, %{data: JSON.category(cat)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/categories/:id" do
+    case Planning.delete_category(conn.assigns.current_user.id, id) do
+      {:ok, _} -> send_resp(conn, 204, "")
       {:error, reason} -> JSON.send_error(conn, reason)
     end
   end

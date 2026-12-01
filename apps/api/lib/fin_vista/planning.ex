@@ -16,6 +16,14 @@ defmodule FinVista.Planning do
   # BUDGETS & 50/30/20 (FV-010)
   # ============================================================================
 
+  def create_category(user_id, attrs) do
+    params = stringify_keys(attrs)
+
+    %Category{}
+    |> Category.changeset(Map.put(params, "user_id", user_id))
+    |> Repo.insert()
+  end
+
   def update_category(user_id, category_id, attrs) do
     case Finance.get_category(user_id, category_id) do
       nil ->
@@ -25,6 +33,26 @@ defmodule FinVista.Planning do
         cat
         |> Category.changeset(Map.delete(stringify_keys(attrs), "user_id"))
         |> Repo.update()
+    end
+  end
+
+  def delete_category(user_id, category_id) do
+    case Finance.get_category(user_id, category_id) do
+      nil ->
+        {:error, :not_found}
+
+      %Category{} = cat ->
+        cat
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.foreign_key_constraint(:id,
+          name: :transactions_category_id_fkey,
+          message: "possui lançamentos vinculados"
+        )
+        |> Ecto.Changeset.foreign_key_constraint(:id,
+          name: :recurring_rules_category_id_fkey,
+          message: "possui recorrências vinculadas"
+        )
+        |> Repo.delete()
     end
   end
 

@@ -342,11 +342,29 @@ export const api = {
     );
   },
 
+  createCategory(cat: Omit<Category, 'id'>) {
+    return request('/categories', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: cat.name,
+        type: cat.type,
+        bucket: cat.bucket,
+        monthly_budget_cents: toCents(cat.monthlyBudget || 0),
+        color: cat.color,
+        icon: cat.icon,
+      }),
+    });
+  },
+
   updateCategoryBudget(categoryId: string, monthlyBudget: number) {
     return request(`/categories/${categoryId}`, {
       method: 'PATCH',
       body: JSON.stringify({ monthly_budget_cents: toCents(monthlyBudget) }),
     });
+  },
+
+  deleteCategory(categoryId: string) {
+    return request(`/categories/${categoryId}`, { method: 'DELETE' });
   },
 
   createRecurringRule(rule: Omit<RecurringRule, 'id'>) {

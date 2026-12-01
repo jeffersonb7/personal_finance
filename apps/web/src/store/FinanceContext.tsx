@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   Account,
+  Category,
   CreditCard,
   FinanceState,
   FinancialGoal,
@@ -50,6 +51,8 @@ interface FinanceContextValue {
   deleteAccount: (id: string) => void;
   addCreditCard: (card: Omit<CreditCard, 'id'>) => void;
   deleteCreditCard: (id: string) => void;
+  addCategory: (cat: Omit<Category, 'id'>) => void;
+  deleteCategory: (categoryId: string) => void;
   updateCategoryBudget: (categoryId: string, monthlyBudget: number) => void;
   addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => void;
   toggleRecurringRule: (id: string) => void;
@@ -372,6 +375,22 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   };
 
+  const addCategory = (cat: Omit<Category, 'id'>) => {
+    if (runRemoteMutation(() => api.createCategory(cat))) return;
+    setState((prev) => ({
+      ...prev,
+      categories: [...prev.categories, { ...cat, id: generateId('cat') }],
+    }));
+  };
+
+  const deleteCategory = (categoryId: string) => {
+    if (runRemoteMutation(() => api.deleteCategory(categoryId))) return;
+    setState((prev) => ({
+      ...prev,
+      categories: prev.categories.filter((c) => c.id !== categoryId),
+    }));
+  };
+
   const updateCategoryBudget = (categoryId: string, monthlyBudget: number) => {
     if (runRemoteMutation(() => api.updateCategoryBudget(categoryId, monthlyBudget))) return;
     setState((prev) => ({
@@ -532,6 +551,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteAccount,
         addCreditCard,
         deleteCreditCard,
+        addCategory,
+        deleteCategory,
         updateCategoryBudget,
         addRecurringRule,
         toggleRecurringRule,

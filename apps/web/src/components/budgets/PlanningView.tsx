@@ -1,12 +1,43 @@
 import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Plus, Trash2, ToggleLeft, ToggleRight, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Trash2,
+  ToggleLeft,
+  ToggleRight,
+  X,
+} from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
-import { formatBRL, formatDateBR, formatPercent, getMonthKey, toISODate } from '../../engine/formatters';
-import { RecurrenceFrequency } from '../../types/finance';
+import {
+  addMonthsToKey,
+  formatBRL,
+  formatDateBR,
+  formatMonthFull,
+  formatPercent,
+  getMonthKey,
+  toISODate,
+} from '../../engine/formatters';
+import { CategoryBucket, RecurrenceFrequency } from '../../types/finance';
+
+const SOFT_COLORS = [
+  '#475569',
+  '#A37B4E',
+  '#4E6E8A',
+  '#A6544E',
+  '#6E6282',
+  '#8F6B7A',
+  '#3A7268',
+  '#2D6A54',
+];
 
 export const PlanningView: React.FC = () => {
   const {
     state,
+    addCategory,
+    deleteCategory,
     updateCategoryBudget,
     addRecurringRule,
     toggleRecurringRule,
@@ -17,6 +48,12 @@ export const PlanningView: React.FC = () => {
   } = useFinance();
 
   const [subTab, setSubTab] = useState<'budgets' | 'recurring' | 'goals'>('budgets');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getMonthKey(new Date()));
+  const [showNewCatForm, setShowNewCatForm] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatBudget, setNewCatBudget] = useState('');
+  const [newCatBucket, setNewCatBucket] = useState<Exclude<CategoryBucket, 'income'>>('essential');
+  const [newCatColor, setNewCatColor] = useState(SOFT_COLORS[0]);
   const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
   const [editingBudgetVal, setEditingBudgetVal] = useState('');
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
@@ -35,8 +72,6 @@ export const PlanningView: React.FC = () => {
   const [goalMonthly, setGoalMonthly] = useState('');
   const [goalDeadline] = useState('2027-12-31');
 
-  const currentMonth = getMonthKey(new Date());
-
   const expenseCategories = useMemo(
     () => state.categories.filter((c) => c.type === 'expense'),
     [state.categories]
@@ -47,17 +82,34 @@ export const PlanningView: React.FC = () => {
     for (const tx of state.transactions) {
       if (tx.type !== 'expense') continue;
       const key = tx.creditCardId ? tx.billingMonth || tx.date.slice(0, 7) : tx.date.slice(0, 7);
-      if (key !== currentMonth) continue;
+      if (key !== selectedMonth) continue;
       map.set(tx.categoryId, (map.get(tx.categoryId) || 0) + tx.amount);
     }
     return map;
-  }, [state.transactions, currentMonth]);
+  }, [state.transactions, selectedMonth]);
 
   const monthIncome = useMemo(() => {
     return state.transactions
-      .filter((t) => t.type === 'income' && t.date.slice(0, 7) === currentMonth)
+      .filter((t) => t.type === 'income' && t.date.slice(0, 7) === selectedMonth)
       .reduce((s, t) => s + t.amount, 0);
-  }, [state.transactions, currentMonth]);
+  }, [state.transactions, selectedMonth]);
+
+  const handleAddCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    const budgetVal = parseFloat(newCatBudget.replace(',', '.')) || 0;
+    if (!newCatName.trim()) return;
+    addCategory({
+      name: newCatName.trim(),
+      type: 'expense',
+      bucket: newCatBucket,
+      monthlyBudget: Math.max(0, budgetVal),
+      color: newCatColor,
+      icon: 'Tag',
+    });
+    setNewCatName('');
+    setNewCatBudget('');
+    setShowNewCatForm(false);
+  };
 
   const rule503020 = useMemo(() => {
     let essential = 0;
@@ -156,6 +208,117 @@ export const PlanningView: React.FC = () => {
       {/* BUDGETS TAB */}
       {subTab === 'budgets' && (
         <div className="space-y-6">
+          {/* Month Switcher + Custom Category Action */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-2">
+              <div className="inline-flex items-center rounded-lg bg-white border border-[#EAEAE6] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => addMonthsToKey(m, -1))}
+                  className="p-1.5 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#F2F2EE] cursor-pointer"
+                  title="Mês anterior"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="px-3 text-xs font-semibold text-[#18181B] min-w-32 text-center">
+                  {formatMonthFull(selectedMonth)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => addMonthsToKey(m, 1))}
+                  className="p-1.5 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#F2F2EE] cursor-pointer"
+                  title="Próximo mês"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <span className="text-[11px] text-[#94949C]">
+                Orçamento mensal · renova todo mês
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowNewCatForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#E5E5E0] hover:bg-[#F2F2EE] text-xs font-medium text-[#18181B] cursor-pointer self-start sm:self-auto"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Nova categoria
+            </button>
+          </div>
+
+          {showNewCatForm && (
+            <form
+              onSubmit={handleAddCategory}
+              className="rounded-2xl bg-white border border-[#E5E5E0] p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#18181B]">
+                  Criar categoria de orçamento mensal
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowNewCatForm(false)}
+                  className="p-1 rounded-md text-[#94949C] hover:text-[#18181B] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  autoFocus
+                  required
+                  placeholder="Nome (ex: Pets, Viagens, Cursos)"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  className="sm:col-span-2 px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] focus:border-[#2B5F8A] focus:bg-white text-xs text-[#18181B] outline-none"
+                />
+                <select
+                  value={newCatBucket}
+                  onChange={(e) =>
+                    setNewCatBucket(e.target.value as Exclude<CategoryBucket, 'income'>)
+                  }
+                  className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
+                >
+                  <option value="essential">Essenciais (50%)</option>
+                  <option value="lifestyle">Estilo de vida (30%)</option>
+                  <option value="savings">Poupança & Metas (20%)</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Teto mensal (R$)"
+                  value={newCatBudget}
+                  onChange={(e) => setNewCatBudget(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] tabular-nums outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-[#63636B]">Cor:</span>
+                  {SOFT_COLORS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      onClick={() => setNewCatColor(color)}
+                      className={`h-5 w-5 rounded-full cursor-pointer transition-transform ${
+                        newCatColor === color ? 'ring-2 ring-offset-2 ring-[#1F2937] scale-110' : ''
+                      }`}
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+                >
+                  Criar categoria
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* 50/30/20 Overview */}
           <section className="rounded-2xl bg-white border border-[#EAEAE6] p-6">
             <div className="flex items-center justify-between mb-5">
@@ -298,15 +461,24 @@ export const PlanningView: React.FC = () => {
                         </button>
                       </form>
                     ) : (
-                      <button
-                        onClick={() => {
-                          setEditingBudgetId(cat.id);
-                          setEditingBudgetVal(String(budget));
-                        }}
-                        className="text-xs text-[#94949C] hover:text-[#18181B] cursor-pointer"
-                      >
-                        Editar teto
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingBudgetId(cat.id);
+                            setEditingBudgetVal(String(budget));
+                          }}
+                          className="text-xs text-[#94949C] hover:text-[#18181B] cursor-pointer"
+                        >
+                          Editar teto
+                        </button>
+                        <button
+                          onClick={() => deleteCategory(cat.id)}
+                          title="Excluir categoria"
+                          className="p-1 rounded-md text-[#94949C] opacity-40 hover:opacity-100 hover:text-[#B4433B] hover:bg-[#FDF2F1] transition-all cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
