@@ -6,7 +6,9 @@ import {
   CreditCardBillPayment,
   FinanceState,
   FinancialGoal,
+  MaterializeRecurringOverride,
   RecurringRule,
+  RecurringRuleUpdateInput,
   ScenarioConfig,
   Transaction,
 } from '../types/finance';
@@ -82,6 +84,7 @@ interface FinanceContextValue {
   deleteCategory: (categoryId: string) => void;
   updateCategoryBudget: (categoryId: string, monthlyBudget: number) => void;
   addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => void;
+  updateRecurringRule: (id: string, input: RecurringRuleUpdateInput) => Promise<void>;
   toggleRecurringRule: (id: string) => void;
   deleteRecurringRule: (id: string) => void;
   addRecurringRuleAmountChange: (
@@ -96,7 +99,8 @@ interface FinanceContextValue {
   deleteRecurringRuleAmountChange: (ruleId: string, changeId: string) => Promise<void>;
   materializeRecurringRules: (
     month: string,
-    ruleId?: string
+    ruleId?: string,
+    overrides?: MaterializeRecurringOverride
   ) => Promise<{ created: number; skipped: number }>;
   addGoal: (goal: Omit<FinancialGoal, 'id'>) => void;
   updateGoalProgress: (id: string, currentAmount: number) => void;
@@ -763,6 +767,66 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   };
 
+  const updateRecurringRule = async (id: string, input: RecurringRuleUpdateInput) => {
+    if (authUser) {
+      setIsSyncing(true);
+      setApiError(null);
+      try {
+        await api.updateRecurringRule(id, input);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    const existing = state.recurringRules.find((r) => r.id === id);
+    if (!existing) throw new Error('Recorrência não encontrada.');
+    if (input.description !== undefined && !input.description.trim()) {
+      throw new Error('Informe uma descrição.');
+    }
+    if (input.amount !== undefined && (Number.isNaN(input.amount) || input.amount <= 0)) {
+      throw new Error('Informe um valor maior que zero.');
+    }
+    if (input.dayOfMonth !== undefined && (input.dayOfMonth < 1 || input.dayOfMonth > 31)) {
+      throw new Error('Informe um dia do mês entre 1 e 31.');
+    }
+
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) => {
+        if (r.id !== id) return r;
+        const nextType = input.type ?? r.type;
+        let nextAccountId =
+          input.accountId !== undefined ? input.accountId || undefined : r.accountId;
+        let nextCardId =
+          input.creditCardId !== undefined ? input.creditCardId || undefined : r.creditCardId;
+
+        if (nextType === 'income') {
+          nextCardId = undefined;
+        } else if (input.creditCardId) {
+          nextAccountId = undefined;
+        } else if (input.accountId) {
+          nextCardId = undefined;
+        }
+
+        return {
+          ...r,
+          description: input.description !== undefined ? input.description.trim() : r.description,
+          amount: input.amount !== undefined ? input.amount : r.amount,
+          type: nextType,
+          categoryId: input.categoryId ?? r.categoryId,
+          accountId: nextAccountId,
+          creditCardId: nextCardId,
+          frequency: input.frequency ?? r.frequency,
+          dayOfMonth: input.dayOfMonth ?? r.dayOfMonth,
+          active: input.active ?? r.active,
+        };
+      }),
+    }));
+  };
+
   const toggleRecurringRule = (id: string) => {
     const existing = state.recurringRules.find((r) => r.id === id);
     if (!existing) return;
@@ -915,18 +979,25 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const materializeRecurringRules = async (
     month: string,
-    ruleId?: string
+    ruleId?: string,
+    overrides?: MaterializeRecurringOverride
   ): Promise<{ created: number; skipped: number }> => {
     if (authUser) {
       setIsSyncing(true);
       setApiError(null);
       try {
-        const res = await api.materializeRecurringRules(month, ruleId, 'cleared');
+        const res = await api.materializeRecurringRules(
+          month,
+          ruleId,
+          overrides?.status || 'cleared',
+          overrides
+        );
         await hydrateFromApi(authUser);
         return { created: res.data.created, skipped: res.data.skipped };
       } catch (err) {
         setApiError(err instanceof Error ? err.message : 'Erro ao materializar recorrências');
         setIsSyncing(false);
+        if (ruleId && overrides) throw err;
         return { created: 0, skipped: 0 };
       }
     }
@@ -960,27 +1031,51 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
 
         const day = String(Math.min(rule.dayOfMonth, daysInMonth)).padStart(2, '0');
-        const occurredOn = `${month}-${day}`;
-        const effectiveAmount = getRecurringRuleAmountForDate(rule, occurredOn);
+        const defaultOccurredOn = `${month}-${day}`;
+        const useOverrides = Boolean(ruleId && overrides);
+        const occurredOn = (useOverrides && overrides?.occurredOn) || defaultOccurredOn;
+        const effectiveAmount =
+          useOverrides && overrides?.amount !== undefined
+            ? overrides.amount
+            : getRecurringRuleAmountForDate(rule, occurredOn);
+
+        let accountId = rule.creditCardId ? undefined : rule.accountId;
+        let creditCardId = rule.creditCardId;
+        if (useOverrides) {
+          if (overrides?.creditCardId && rule.type === 'expense') {
+            creditCardId = overrides.creditCardId;
+            accountId = undefined;
+          } else if (overrides?.accountId) {
+            accountId = overrides.accountId;
+            creditCardId = undefined;
+          }
+        }
+
+        const status: Transaction['status'] = (useOverrides && overrides?.status) || 'cleared';
+        const billingMonth = creditCardId
+          ? (useOverrides && overrides?.billingMonth) || month
+          : undefined;
+
         const tx: Transaction = {
           id: generateId('tx'),
-          description: rule.description,
+          description:
+            (useOverrides && overrides?.description?.trim()) || rule.description,
           amount: effectiveAmount,
           type: rule.type,
           date: occurredOn,
-          categoryId: rule.categoryId,
-          accountId: rule.creditCardId ? undefined : rule.accountId,
-          creditCardId: rule.creditCardId,
-          billingMonth: rule.creditCardId ? month : undefined,
-          status: 'cleared',
+          categoryId: (useOverrides && overrides?.categoryId) || rule.categoryId,
+          accountId,
+          creditCardId,
+          billingMonth,
+          status,
           recurringRuleId: rule.id,
         };
         newTxs.push(tx);
         created += 1;
 
-        if (!rule.creditCardId && rule.accountId) {
+        if (!creditCardId && accountId && status === 'cleared') {
           updatedAccounts = updatedAccounts.map((acc) => {
-            if (acc.id !== rule.accountId) return acc;
+            if (acc.id !== accountId) return acc;
             const delta = rule.type === 'income' ? effectiveAmount : -effectiveAmount;
             return { ...acc, balance: Math.round((acc.balance + delta) * 100) / 100 };
           });
@@ -1128,6 +1223,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteCategory,
         updateCategoryBudget,
         addRecurringRule,
+        updateRecurringRule,
         toggleRecurringRule,
         deleteRecurringRule,
         addRecurringRuleAmountChange,

@@ -243,4 +243,171 @@ defmodule FinVistaWeb.PlanningAndProjectionsTest do
       assert hd(snaps)["net_worth_cents"] == 5_800_000
     end
   end
+
+  describe "Issue #25 (FV-028) Recurring Rule Editing & Materialize Overrides" do
+    test "edits recurring rule switching between account and credit card, and materializes with custom overrides" do
+      {token, _, cats} = setup_user("fv028@finvista.app")
+      {other_token, _, _} = setup_user("fv028_other@finvista.app")
+
+      housing_cat = Enum.find(cats, &(&1["name"] == "Moradia"))
+      other_cat = Enum.find(cats, &(&1["type"] == "expense" and &1["id"] != housing_cat["id"]))
+
+      %{"data" => %{"id" => acc1_id}} =
+        Jason.decode!(
+          json_req(:post, "/api/v1/accounts", %{
+            name: "Conta Principal",
+            institution: "Inter",
+            type: "checking",
+            balance_cents: 500_000
+          }, token).resp_body
+        )
+
+      %{"data" => %{"id" => acc2_id}} =
+        Jason.decode!(
+          json_req(:post, "/api/v1/accounts", %{
+            name: "Conta Reserva",
+            institution: "Nubank",
+            type: "checking",
+            balance_cents: 300_000
+          }, token).resp_body
+        )
+
+      %{"data" => %{"id" => other_acc_id}} =
+        Jason.decode!(
+          json_req(:post, "/api/v1/accounts", %{
+            name: "Conta Alheia",
+            institution: "Itaú",
+            type: "checking",
+            balance_cents: 100_000
+          }, other_token).resp_body
+        )
+
+      %{"data" => %{"id" => card_id}} =
+        Jason.decode!(
+          json_req(:post, "/api/v1/credit_cards", %{
+            name: "Nubank Roxinho",
+            institution: "Nubank",
+            brand: "Mastercard",
+            limit_cents: 400_000,
+            closing_day: 25,
+            due_day: 5
+          }, token).resp_body
+        )
+
+      # Create recurring rule linked to acc1
+      create_res =
+        json_req(:post, "/api/v1/recurring_rules", %{
+          description: "Internet Fibra",
+          amount_cents: 12_000,
+          type: "expense",
+          frequency: "monthly",
+          day_of_month: 10,
+          start_date: "2026-01-01",
+          category_id: housing_cat["id"],
+          account_id: acc1_id
+        }, token)
+
+      assert create_res.status == 201
+      rule_id = Jason.decode!(create_res.resp_body)["data"]["id"]
+
+      # Edit recurring rule: change description, amount, day_of_month and switch to credit card
+      patch_card_res =
+        json_req(:patch, "/api/v1/recurring_rules/#{rule_id}", %{
+          description: "Internet Fibra 1Gbps",
+          amount_cents: 15_000,
+          day_of_month: 15,
+          credit_card_id: card_id
+        }, token)
+
+      assert patch_card_res.status == 200
+      patched_card = Jason.decode!(patch_card_res.resp_body)["data"]
+      assert patched_card["description"] == "Internet Fibra 1Gbps"
+      assert patched_card["amount_cents"] == 15_000
+      assert patched_card["day_of_month"] == 15
+      assert patched_card["credit_card_id"] == card_id
+      assert is_nil(patched_card["account_id"])
+
+      # Edit again switching back to acc1 (clears credit_card_id)
+      patch_acc_res =
+        json_req(:patch, "/api/v1/recurring_rules/#{rule_id}", %{
+          account_id: acc1_id
+        }, token)
+
+      assert patch_acc_res.status == 200
+      patched_acc = Jason.decode!(patch_acc_res.resp_body)["data"]
+      assert patched_acc["account_id"] == acc1_id
+      assert is_nil(patched_acc["credit_card_id"])
+
+      # Reject materialize with another user's account_id (404)
+      bad_mat =
+        json_req(:post, "/api/v1/recurring_rules/#{rule_id}/materialize", %{
+          month: "2026-06",
+          account_id: other_acc_id,
+          amount_cents: 16_500,
+          status: "cleared"
+        }, token)
+
+      assert bad_mat.status == 404
+
+      # Materialize with overrides: acc2, custom amount/date/description/category, cleared
+      mat_res =
+        json_req(:post, "/api/v1/recurring_rules/#{rule_id}/materialize", %{
+          month: "2026-06",
+          description: "Internet Fibra (Junho com taxa)",
+          amount_cents: 16_500,
+          occurred_on: "2026-06-18",
+          category_id: other_cat["id"],
+          account_id: acc2_id,
+          status: "cleared"
+        }, token)
+
+      assert mat_res.status == 200
+      %{"data" => mat_data} = Jason.decode!(mat_res.resp_body)
+      assert mat_data["created"] == 1
+      assert mat_data["skipped"] == 0
+      [tx] = mat_data["transactions"]
+      assert tx["description"] == "Internet Fibra (Junho com taxa)"
+      assert tx["amount_cents"] == 16_500
+      assert tx["occurred_on"] == "2026-06-18"
+      assert tx["category_id"] == other_cat["id"]
+      assert tx["account_id"] == acc2_id
+      assert is_nil(tx["credit_card_id"])
+      assert tx["status"] == "cleared"
+      assert tx["recurring_rule_id"] == rule_id
+
+      # Verify acc2 balance updated atomically (300_000 - 16_500 = 283_500) and acc1 untouched
+      accounts = Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"]
+      assert Enum.find(accounts, &(&1["id"] == acc2_id))["balance_cents"] == 283_500
+      assert Enum.find(accounts, &(&1["id"] == acc1_id))["balance_cents"] == 500_000
+
+      # Idempotency: materializing same month again skips
+      dup_res =
+        json_req(:post, "/api/v1/recurring_rules/#{rule_id}/materialize", %{
+          month: "2026-06",
+          amount_cents: 16_500
+        }, token)
+
+      assert dup_res.status == 200
+      assert Jason.decode!(dup_res.resp_body)["data"]["created"] == 0
+      assert Jason.decode!(dup_res.resp_body)["data"]["skipped"] == 1
+
+      # Materialize next month overriding to credit card with custom billing_month and pending status
+      mat_card_res =
+        json_req(:post, "/api/v1/recurring_rules/#{rule_id}/materialize", %{
+          month: "2026-07",
+          credit_card_id: card_id,
+          billing_month: "2026-08",
+          amount_cents: 15_200,
+          status: "pending"
+        }, token)
+
+      assert mat_card_res.status == 200
+      [card_tx] = Jason.decode!(mat_card_res.resp_body)["data"]["transactions"]
+      assert card_tx["credit_card_id"] == card_id
+      assert is_nil(card_tx["account_id"])
+      assert card_tx["billing_month"] == "2026-08"
+      assert card_tx["amount_cents"] == 15_200
+      assert card_tx["status"] == "pending"
+    end
+  end
 end

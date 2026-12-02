@@ -209,9 +209,10 @@ defmodule FinVista.Planning do
   end
 
   def update_recurring_rule(user_id, id, attrs) do
-    params = Map.delete(stringify_keys(attrs), "user_id")
+    raw_params = Map.delete(stringify_keys(attrs), "user_id")
 
     with %RecurringRule{} = rule <- get_recurring_rule(user_id, id),
+         params <- normalize_recurring_source(raw_params, rule),
          :ok <-
            verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
          :ok <-
@@ -350,42 +351,44 @@ defmodule FinVista.Planning do
           )
           |> MapSet.new()
 
-        {created, skipped} =
-          Enum.reduce(rules, {[], 0}, fn rule, {acc_created, acc_skipped} ->
-            if MapSet.member?(existing_rule_ids, rule.id) do
-              {acc_created, acc_skipped + 1}
-            else
-              day = min(rule.day_of_month, end_date.day)
-              occurred_on = Date.new!(start_date.year, start_date.month, day)
-              effective_amount = RecurringRule.effective_amount_cents(rule, occurred_on)
+        result =
+          if rule_id do
+            materialize_single_rule(
+              user_id,
+              hd(rules),
+              existing_rule_ids,
+              month_key,
+              start_date,
+              end_date,
+              status,
+              params
+            )
+          else
+            {created, skipped} =
+              Enum.reduce(rules, {[], 0}, fn rule, {acc_created, acc_skipped} ->
+                if MapSet.member?(existing_rule_ids, rule.id) do
+                  {acc_created, acc_skipped + 1}
+                else
+                  tx_params =
+                    build_materialize_tx_params(rule, month_key, start_date, end_date, status, %{})
 
-              tx_params = %{
-                "description" => rule.description,
-                "amount_cents" => effective_amount,
-                "type" => rule.type,
-                "status" => status,
-                "occurred_on" => Date.to_iso8601(occurred_on),
-                "category_id" => rule.category_id,
-                "account_id" => rule.account_id,
-                "credit_card_id" => rule.credit_card_id,
-                "billing_month" => if(rule.credit_card_id, do: month_key, else: nil),
-                "recurring_rule_id" => rule.id
-              }
+                  case Finance.create_transaction(user_id, tx_params) do
+                    {:ok, tx} -> {[tx | acc_created], acc_skipped}
+                    {:error, _} -> {acc_created, acc_skipped + 1}
+                  end
+                end
+              end)
 
-              case Finance.create_transaction(user_id, tx_params) do
-                {:ok, tx} -> {[tx | acc_created], acc_skipped}
-                {:error, _} -> {acc_created, acc_skipped + 1}
-              end
-            end
-          end)
+            {:ok,
+             %{
+               month: month_key,
+               created: length(created),
+               skipped: skipped,
+               transactions: Enum.reverse(created)
+             }}
+          end
 
-        {:ok,
-         %{
-           month: month_key,
-           created: length(created),
-           skipped: skipped,
-           transactions: Enum.reverse(created)
-         }}
+        result
       end
     else
       _ -> {:error, :invalid_month}
@@ -483,6 +486,132 @@ defmodule FinVista.Planning do
       estimated_months_remaining: estimated_months
     }
   end
+
+  defp materialize_single_rule(
+         user_id,
+         rule,
+         existing_rule_ids,
+         month_key,
+         start_date,
+         end_date,
+         status,
+         params
+       ) do
+    if MapSet.member?(existing_rule_ids, rule.id) do
+      {:ok, %{month: month_key, created: 0, skipped: 1, transactions: []}}
+    else
+      tx_params =
+        build_materialize_tx_params(rule, month_key, start_date, end_date, status, params)
+
+      case Finance.create_transaction(user_id, tx_params) do
+        {:ok, tx} ->
+          {:ok, %{month: month_key, created: 1, skipped: 0, transactions: [tx]}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  defp build_materialize_tx_params(rule, month_key, start_date, end_date, status, params) do
+    day = min(rule.day_of_month, end_date.day)
+    default_date = Date.new!(start_date.year, start_date.month, day)
+    occurred_on_str = blank_to_nil(params["occurred_on"]) || Date.to_iso8601(default_date)
+
+    effective_date =
+      case Date.from_iso8601(occurred_on_str) do
+        {:ok, d} -> d
+        _ -> default_date
+      end
+
+    default_amount = RecurringRule.effective_amount_cents(rule, effective_date)
+
+    description =
+      case blank_to_nil(params["description"]) do
+        nil -> rule.description
+        val -> String.trim(val)
+      end
+
+    amount_cents =
+      if Map.has_key?(params, "amount_cents") and not is_nil(params["amount_cents"]) do
+        params["amount_cents"]
+      else
+        default_amount
+      end
+
+    category_id = blank_to_nil(params["category_id"]) || rule.category_id
+
+    override_account_id = blank_to_nil(params["account_id"])
+    override_card_id = blank_to_nil(params["credit_card_id"])
+
+    {account_id, credit_card_id} =
+      cond do
+        not is_nil(override_card_id) and rule.type == "expense" ->
+          {nil, override_card_id}
+
+        not is_nil(override_account_id) ->
+          {override_account_id, nil}
+
+        true ->
+          {rule.account_id, rule.credit_card_id}
+      end
+
+    billing_month =
+      if credit_card_id do
+        blank_to_nil(params["billing_month"]) || month_key
+      else
+        nil
+      end
+
+    %{
+      "description" => description,
+      "amount_cents" => amount_cents,
+      "type" => rule.type,
+      "status" => status,
+      "occurred_on" => occurred_on_str,
+      "category_id" => category_id,
+      "account_id" => account_id,
+      "credit_card_id" => credit_card_id,
+      "billing_month" => billing_month,
+      "recurring_rule_id" => rule.id
+    }
+  end
+
+  defp normalize_recurring_source(params, %RecurringRule{} = rule) do
+    params =
+      params
+      |> normalize_blank_fk("account_id")
+      |> normalize_blank_fk("credit_card_id")
+
+    effective_type = params["type"] || rule.type
+
+    cond do
+      effective_type == "income" ->
+        Map.put(params, "credit_card_id", nil)
+
+      not is_nil(params["credit_card_id"]) ->
+        Map.put(params, "account_id", nil)
+
+      not is_nil(params["account_id"]) ->
+        Map.put(params, "credit_card_id", nil)
+
+      true ->
+        params
+    end
+  end
+
+  defp normalize_blank_fk(params, key) do
+    if Map.has_key?(params, key) do
+      Map.put(params, key, blank_to_nil(params[key]))
+    else
+      params
+    end
+  end
+
+  defp blank_to_nil(nil), do: nil
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(val) when is_binary(val), do: if(String.trim(val) == "", do: nil, else: val)
+  defp blank_to_nil(val), do: val
 
   defp ordered_amount_changes_query do
     from(c in RecurringRuleAmountChange, order_by: [asc: c.effective_from])

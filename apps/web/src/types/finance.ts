@@ -235,6 +235,29 @@ export interface PurchaseSimulationResult {
   points: PurchaseProjectionPoint[];
 }
 
+export interface RecurringRuleUpdateInput {
+  description?: string;
+  amount?: number;
+  type?: 'income' | 'expense';
+  categoryId?: string;
+  accountId?: string | null;
+  creditCardId?: string | null;
+  frequency?: RecurrenceFrequency;
+  dayOfMonth?: number;
+  active?: boolean;
+}
+
+export interface MaterializeRecurringOverride {
+  description?: string;
+  amount?: number;
+  occurredOn?: string;
+  categoryId?: string;
+  accountId?: string | null;
+  creditCardId?: string | null;
+  billingMonth?: string | null;
+  status?: Transaction['status'];
+}
+
 export interface FinanceState {
   accounts: Account[];
   creditCards: CreditCard[];

@@ -5,8 +5,10 @@ import {
   CreditCardBillPayment,
   FinanceState,
   FinancialGoal,
+  MaterializeRecurringOverride,
   PurchaseSimulationInput,
   RecurringRule,
+  RecurringRuleUpdateInput,
   ScenarioConfig,
   Transaction,
 } from '../types/finance';
@@ -509,6 +511,23 @@ export const api = {
     });
   },
 
+  updateRecurringRule(id: string, input: RecurringRuleUpdateInput) {
+    const payload: Record<string, unknown> = {};
+    if (input.description !== undefined) payload.description = input.description.trim();
+    if (input.amount !== undefined) payload.amount_cents = toCents(input.amount);
+    if (input.type !== undefined) payload.type = input.type;
+    if (input.categoryId !== undefined) payload.category_id = input.categoryId;
+    if (input.accountId !== undefined) payload.account_id = input.accountId || null;
+    if (input.creditCardId !== undefined) payload.credit_card_id = input.creditCardId || null;
+    if (input.frequency !== undefined) payload.frequency = input.frequency;
+    if (input.dayOfMonth !== undefined) payload.day_of_month = input.dayOfMonth;
+    if (input.active !== undefined) payload.active = input.active;
+    return request(`/recurring_rules/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   toggleRecurringRule(id: string, active: boolean) {
     return request(`/recurring_rules/${id}`, {
       method: 'PATCH',
@@ -558,14 +577,28 @@ export const api = {
   materializeRecurringRules(
     month: string,
     ruleId?: string,
-    status: Transaction['status'] = 'cleared'
+    status: Transaction['status'] = 'cleared',
+    overrides?: MaterializeRecurringOverride
   ) {
     const path = ruleId
       ? `/recurring_rules/${ruleId}/materialize`
       : '/recurring_rules/materialize';
+    const payload: Record<string, unknown> = {
+      month,
+      status: overrides?.status || status,
+    };
+    if (ruleId && overrides) {
+      if (overrides.description !== undefined) payload.description = overrides.description.trim();
+      if (overrides.amount !== undefined) payload.amount_cents = toCents(overrides.amount);
+      if (overrides.occurredOn !== undefined) payload.occurred_on = overrides.occurredOn;
+      if (overrides.categoryId !== undefined) payload.category_id = overrides.categoryId;
+      if (overrides.accountId !== undefined) payload.account_id = overrides.accountId || null;
+      if (overrides.creditCardId !== undefined) payload.credit_card_id = overrides.creditCardId || null;
+      if (overrides.billingMonth !== undefined) payload.billing_month = overrides.billingMonth || null;
+    }
     return request<{ data: { month: string; created: number; skipped: number } }>(path, {
       method: 'POST',
-      body: JSON.stringify({ month, status }),
+      body: JSON.stringify(payload),
     });
   },
 

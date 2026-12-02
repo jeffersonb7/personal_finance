@@ -23,7 +23,13 @@ import {
   toISODate,
 } from '../../engine/formatters';
 import { getRecurringRuleAmountForMonth } from '../../engine/projections';
-import { CategoryBucket, RecurrenceFrequency, RecurringRuleAmountChange } from '../../types/finance';
+import {
+  CategoryBucket,
+  RecurrenceFrequency,
+  RecurringRule,
+  RecurringRuleAmountChange,
+  Transaction,
+} from '../../types/finance';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import { Money } from '../ui/Money';
 
@@ -46,6 +52,7 @@ export const PlanningView: React.FC = () => {
     deleteCategory,
     updateCategoryBudget,
     addRecurringRule,
+    updateRecurringRule,
     toggleRecurringRule,
     deleteRecurringRule,
     addRecurringRuleAmountChange,
@@ -78,6 +85,28 @@ export const PlanningView: React.FC = () => {
   const [recSource, setRecSource] = useState('');
   const [materializing, setMaterializing] = useState(false);
   const [materializeFeedback, setMaterializeFeedback] = useState<string | null>(null);
+
+  // Edit recurring rule modal state (FV-028)
+  const [editingRule, setEditingRule] = useState<RecurringRule | null>(null);
+  const [editRecDesc, setEditRecDesc] = useState('');
+  const [editRecAmount, setEditRecAmount] = useState('');
+  const [editRecType, setEditRecType] = useState<'income' | 'expense'>('expense');
+  const [editRecCat, setEditRecCat] = useState('');
+  const [editRecDay, setEditRecDay] = useState('10');
+  const [editRecSource, setEditRecSource] = useState('');
+  const [editRecError, setEditRecError] = useState<string | null>(null);
+  const [savingEditRec, setSavingEditRec] = useState(false);
+
+  // Materialize single rule confirmation modal state (FV-028)
+  const [materializingRule, setMaterializingRule] = useState<RecurringRule | null>(null);
+  const [matDesc, setMatDesc] = useState('');
+  const [matAmount, setMatAmount] = useState('');
+  const [matDate, setMatDate] = useState('');
+  const [matCat, setMatCat] = useState('');
+  const [matSource, setMatSource] = useState('');
+  const [matBillingMonth, setMatBillingMonth] = useState('');
+  const [matStatus, setMatStatus] = useState<Transaction['status']>('cleared');
+  const [matError, setMatError] = useState<string | null>(null);
 
   // Scheduled amount changes (FV-020) inline panel state
   const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
@@ -216,6 +245,151 @@ export const PlanningView: React.FC = () => {
       setMaterializeFeedback(`Recorrências de ${formatMonthFull(selectedMonth)} já foram lançadas.`);
     }
     setTimeout(() => setMaterializeFeedback(null), 5000);
+  };
+
+  const openEditRuleModal = (rule: RecurringRule) => {
+    setEditingRule(rule);
+    setEditRecDesc(rule.description);
+    setEditRecAmount(String(rule.amount));
+    setEditRecType(rule.type);
+    setEditRecCat(rule.categoryId);
+    setEditRecDay(String(rule.dayOfMonth));
+    setEditRecSource(rule.creditCardId || rule.accountId || state.accounts[0]?.id || '');
+    setEditRecError(null);
+  };
+
+  const handleSaveEditRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRule) return;
+    setEditRecError(null);
+
+    const val = parseFloat(editRecAmount.replace(',', '.'));
+    const dayNum = parseInt(editRecDay, 10);
+    if (!editRecDesc.trim()) {
+      setEditRecError('Informe uma descrição.');
+      return;
+    }
+    if (Number.isNaN(val) || val <= 0) {
+      setEditRecError('Informe um valor maior que zero.');
+      return;
+    }
+    if (Number.isNaN(dayNum) || dayNum < 1 || dayNum > 31) {
+      setEditRecError('Informe um dia do mês entre 1 e 31.');
+      return;
+    }
+    if (!editRecCat) {
+      setEditRecError('Selecione uma categoria.');
+      return;
+    }
+
+    const isCard =
+      editRecType === 'expense' && state.creditCards.some((c) => c.id === editRecSource);
+
+    setSavingEditRec(true);
+    try {
+      await updateRecurringRule(editingRule.id, {
+        description: editRecDesc.trim(),
+        amount: val,
+        type: editRecType,
+        categoryId: editRecCat,
+        dayOfMonth: dayNum,
+        accountId: isCard ? null : editRecSource || null,
+        creditCardId: isCard ? editRecSource : null,
+      });
+      setEditingRule(null);
+    } catch (err) {
+      setEditRecError(err instanceof Error ? err.message : 'Erro ao atualizar recorrência.');
+    } finally {
+      setSavingEditRec(false);
+    }
+  };
+
+  const openMaterializeModal = (rule: RecurringRule) => {
+    const [yStr, mStr] = selectedMonth.split('-');
+    const daysInMonth = new Date(parseInt(yStr, 10), parseInt(mStr, 10), 0).getDate();
+    const day = String(Math.min(rule.dayOfMonth, daysInMonth)).padStart(2, '0');
+    const effectiveAmount = getRecurringRuleAmountForMonth(rule, selectedMonth);
+
+    setMaterializingRule(rule);
+    setMatDesc(rule.description);
+    setMatAmount(effectiveAmount.toFixed(2));
+    setMatDate(`${selectedMonth}-${day}`);
+    setMatCat(rule.categoryId);
+    setMatSource(rule.creditCardId || rule.accountId || state.accounts[0]?.id || '');
+    setMatBillingMonth(selectedMonth);
+    setMatStatus('cleared');
+    setMatError(null);
+  };
+
+  const handleConfirmMaterialize = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!materializingRule) return;
+    setMatError(null);
+
+    const val = parseFloat(matAmount.replace(',', '.'));
+    if (!matDesc.trim()) {
+      setMatError('Informe uma descrição para o lançamento.');
+      return;
+    }
+    if (Number.isNaN(val) || val <= 0) {
+      setMatError('Informe um valor maior que zero.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(matDate)) {
+      setMatError('Informe uma data válida.');
+      return;
+    }
+    if (!matCat) {
+      setMatError('Selecione uma categoria.');
+      return;
+    }
+    if (!matSource) {
+      setMatError('Selecione uma conta bancária ou cartão de crédito.');
+      return;
+    }
+
+    const isCard =
+      materializingRule.type === 'expense' &&
+      state.creditCards.some((c) => c.id === matSource);
+
+    if (isCard && !/^\d{4}-\d{2}$/.test(matBillingMonth)) {
+      setMatError('Informe um mês de fatura válido.');
+      return;
+    }
+
+    setMaterializing(true);
+    setMaterializeFeedback(null);
+    try {
+      const { created, skipped } = await materializeRecurringRules(
+        selectedMonth,
+        materializingRule.id,
+        {
+          description: matDesc.trim(),
+          amount: val,
+          occurredOn: matDate,
+          categoryId: matCat,
+          accountId: isCard ? null : matSource,
+          creditCardId: isCard ? matSource : null,
+          billingMonth: isCard ? matBillingMonth : null,
+          status: matStatus,
+        }
+      );
+      setMaterializingRule(null);
+      if (created > 0) {
+        setMaterializeFeedback(
+          `Lançamento "${matDesc.trim()}" enviado ao extrato (${formatMonthFull(selectedMonth)}).`
+        );
+      } else if (skipped > 0) {
+        setMaterializeFeedback(
+          `Esta recorrência já foi lançada em ${formatMonthFull(selectedMonth)}.`
+        );
+      }
+      setTimeout(() => setMaterializeFeedback(null), 5000);
+    } catch (err) {
+      setMatError(err instanceof Error ? err.message : 'Erro ao lançar no extrato.');
+    } finally {
+      setMaterializing(false);
+    }
   };
 
   const resolveEffectiveDateFromMonth = (monthVal: string, ruleStartDate: string): string => {
@@ -775,7 +949,7 @@ export const PlanningView: React.FC = () => {
 
           <form
             onSubmit={handleAddRecurring}
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end p-4 rounded-2xl bg-surface border border-hairline"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3 items-end p-4 rounded-2xl bg-surface border border-hairline"
           >
             <div className="sm:col-span-2">
               <label htmlFor="rec-desc" className="block text-[11px] font-medium text-ink-secondary mb-1">
@@ -838,6 +1012,36 @@ export const PlanningView: React.FC = () => {
               </select>
             </div>
             <div>
+              <label htmlFor="rec-source" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Conta / Cartão
+              </label>
+              <select
+                id="rec-source"
+                value={recSource}
+                onChange={(e) => setRecSource(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+              >
+                {state.accounts.length > 0 && (
+                  <optgroup label="Contas bancárias">
+                    {state.accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {recType === 'expense' && state.creditCards.length > 0 && (
+                  <optgroup label="Cartões de crédito">
+                    {state.creditCards.map((card) => (
+                      <option key={card.id} value={card.id}>
+                        {card.name} (Cartão)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+            <div>
               <label htmlFor="rec-day" className="block text-[11px] font-medium text-ink-secondary mb-1">
                 Dia do mês
               </label>
@@ -894,7 +1098,9 @@ export const PlanningView: React.FC = () => {
                       </div>
                       <p className="text-xs text-ink-muted mt-0.5">
                         Todo dia {rule.dayOfMonth} · {cat?.name || 'Geral'} ·{' '}
-                        {rule.creditCardId ? 'Cartão de crédito' : 'Conta bancária'}
+                        {rule.creditCardId
+                          ? `${state.creditCards.find((c) => c.id === rule.creditCardId)?.name || 'Cartão de crédito'} (Cartão)`
+                          : state.accounts.find((a) => a.id === rule.accountId)?.name || 'Conta bancária'}
                         {hasAdjustedInMonth && (
                           <> · Valor inicial {formatBRL(rule.amount)}</>
                         )}
@@ -908,6 +1114,15 @@ export const PlanningView: React.FC = () => {
                         className={rule.type === 'income' ? 'text-positive' : 'text-ink-primary'}
                       />
                       <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditRuleModal(rule)}
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md bg-surface border border-hairline hover:bg-surface-subtle text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+                          title="Editar dados da recorrência"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Editar</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleToggleChangesPanel(rule.id)}
@@ -927,9 +1142,9 @@ export const PlanningView: React.FC = () => {
                           <button
                             type="button"
                             disabled={materializing}
-                            onClick={() => void handleMaterialize(rule.id)}
+                            onClick={() => openMaterializeModal(rule)}
                             className="text-xs px-2.5 py-1 rounded-md bg-surface border border-hairline hover:bg-surface-subtle text-ink-primary font-medium transition-colors cursor-pointer disabled:opacity-40"
-                            title={`Gerar lançamento em ${formatMonthFull(selectedMonth)}`}
+                            title={`Revisar dados e lançar em ${formatMonthFull(selectedMonth)}`}
                           >
                             Lançar no mês
                           </button>
@@ -1414,6 +1629,425 @@ export const PlanningView: React.FC = () => {
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* EDIT RECURRING RULE MODAL (FV-028) */}
+      {editingRule && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-recurring-modal-title"
+          onClick={() => !savingEditRec && setEditingRule(null)}
+        >
+          <form
+            onSubmit={handleSaveEditRule}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-surface border border-hairline p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="edit-recurring-modal-title"
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Editar recorrência
+                </h3>
+                <p className="text-[11px] text-ink-secondary mt-0.5">
+                  Alterações atualizam a regra para próximos lançamentos sem modificar o histórico já lançado.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingEditRec}
+                onClick={() => setEditingRule(null)}
+                className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-subtle cursor-pointer"
+                title="Fechar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="edit-rec-desc"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Descrição
+                </label>
+                <input
+                  id="edit-rec-desc"
+                  autoFocus
+                  required
+                  value={editRecDesc}
+                  onChange={(e) => setEditRecDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-rec-amount"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Valor base (R$)
+                </label>
+                <input
+                  id="edit-rec-amount"
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={editRecAmount}
+                  onChange={(e) => setEditRecAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-rec-day"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Dia do mês
+                </label>
+                <input
+                  id="edit-rec-day"
+                  required
+                  type="number"
+                  min="1"
+                  max="31"
+                  value={editRecDay}
+                  onChange={(e) => setEditRecDay(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-rec-type"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Tipo
+                </label>
+                <select
+                  id="edit-rec-type"
+                  value={editRecType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'income' | 'expense';
+                    setEditRecType(nextType);
+                    const matchingCats = state.categories.filter((c) => c.type === nextType);
+                    if (!matchingCats.some((c) => c.id === editRecCat)) {
+                      setEditRecCat(matchingCats[0]?.id || '');
+                    }
+                    if (
+                      nextType === 'income' &&
+                      state.creditCards.some((c) => c.id === editRecSource)
+                    ) {
+                      setEditRecSource(state.accounts[0]?.id || '');
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  <option value="expense">Despesa fixa</option>
+                  <option value="income">Receita recorrente</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-rec-cat"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Categoria
+                </label>
+                <select
+                  id="edit-rec-cat"
+                  value={editRecCat}
+                  onChange={(e) => setEditRecCat(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  {state.categories
+                    .filter((c) => c.type === editRecType)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="edit-rec-source"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Conta bancária ou cartão de crédito
+                </label>
+                <select
+                  id="edit-rec-source"
+                  value={editRecSource}
+                  onChange={(e) => setEditRecSource(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  {state.accounts.length > 0 && (
+                    <optgroup label="Contas bancárias">
+                      {state.accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {editRecType === 'expense' && state.creditCards.length > 0 && (
+                    <optgroup label="Cartões de crédito">
+                      {state.creditCards.map((card) => (
+                        <option key={card.id} value={card.id}>
+                          {card.name} (Cartão)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {editRecError && <p className="text-xs text-negative">{editRecError}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={savingEditRec}
+                onClick={() => setEditingRule(null)}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium text-ink-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingEditRec}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {savingEditRec ? 'Salvando...' : 'Salvar alterações'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MATERIALIZE TO EXTRATO CONFIRMATION MODAL (FV-028) */}
+      {materializingRule && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="materialize-modal-title"
+          onClick={() => !materializing && setMaterializingRule(null)}
+        >
+          <form
+            onSubmit={handleConfirmMaterialize}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-surface border border-hairline p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="materialize-modal-title"
+                  className="text-sm font-semibold text-ink-primary"
+                >
+                  Confirmar lançamento no extrato
+                </h3>
+                <p className="text-[11px] text-ink-secondary mt-0.5">
+                  Revise ou ajuste os dados de{' '}
+                  <strong className="text-ink-primary">{formatMonthFull(selectedMonth)}</strong>{' '}
+                  antes de enviar ao extrato.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={materializing}
+                onClick={() => setMaterializingRule(null)}
+                className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-subtle cursor-pointer"
+                title="Fechar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="mat-desc"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Descrição
+                </label>
+                <input
+                  id="mat-desc"
+                  autoFocus
+                  required
+                  value={matDesc}
+                  onChange={(e) => setMatDesc(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mat-amount"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Valor efetivo (R$)
+                </label>
+                <input
+                  id="mat-amount"
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={matAmount}
+                  onChange={(e) => setMatAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mat-date"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Data do lançamento
+                </label>
+                <input
+                  id="mat-date"
+                  required
+                  type="date"
+                  value={matDate}
+                  onChange={(e) => setMatDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mat-source"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Conta / Cartão
+                </label>
+                <select
+                  id="mat-source"
+                  value={matSource}
+                  onChange={(e) => setMatSource(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  {state.accounts.length > 0 && (
+                    <optgroup label="Contas bancárias">
+                      {state.accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {materializingRule.type === 'expense' && state.creditCards.length > 0 && (
+                    <optgroup label="Cartões de crédito">
+                      {state.creditCards.map((card) => (
+                        <option key={card.id} value={card.id}>
+                          {card.name} (Cartão)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mat-cat"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Categoria
+                </label>
+                <select
+                  id="mat-cat"
+                  value={matCat}
+                  onChange={(e) => setMatCat(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  {state.categories
+                    .filter((c) => c.type === materializingRule.type)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {materializingRule.type === 'expense' &&
+                state.creditCards.some((c) => c.id === matSource) && (
+                  <div>
+                    <label
+                      htmlFor="mat-billing-month"
+                      className="block text-[11px] font-medium text-ink-secondary mb-1"
+                    >
+                      Mês da fatura
+                    </label>
+                    <input
+                      id="mat-billing-month"
+                      type="month"
+                      required
+                      value={matBillingMonth}
+                      onChange={(e) => setMatBillingMonth(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                    />
+                  </div>
+                )}
+
+              <div>
+                <label
+                  htmlFor="mat-status"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Status no extrato
+                </label>
+                <select
+                  id="mat-status"
+                  value={matStatus}
+                  onChange={(e) => setMatStatus(e.target.value as Transaction['status'])}
+                  className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  <option value="cleared">Efetivado (atualiza saldo)</option>
+                  <option value="pending">Pendente (apenas previsto)</option>
+                </select>
+              </div>
+            </div>
+
+            {matError && <p className="text-xs text-negative">{matError}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={materializing}
+                onClick={() => setMaterializingRule(null)}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium text-ink-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={materializing}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {materializing ? 'Lançando...' : 'Lançar no extrato'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
