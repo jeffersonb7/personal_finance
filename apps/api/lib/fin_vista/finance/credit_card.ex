@@ -38,8 +38,8 @@ defmodule FinVista.Finance.CreditCard do
     |> validate_required([:user_id, :name, :institution, :limit_cents, :closing_day, :due_day])
     |> validate_inclusion(:brand, @brands)
     |> validate_number(:limit_cents, greater_than: 0)
-    |> validate_inclusion(:closing_day, 1..28)
-    |> validate_inclusion(:due_day, 1..28)
+    |> validate_inclusion(:closing_day, 1..31)
+    |> validate_inclusion(:due_day, 1..31)
     |> foreign_key_constraint(:user_id)
     |> foreign_key_constraint(:default_payment_account_id)
   end

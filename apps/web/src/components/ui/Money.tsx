@@ -39,10 +39,10 @@ export const Money: React.FC<MoneyProps> = ({
   return (
     <span className={`tabular-nums inline-flex items-baseline ${sizeClasses.main} ${className}`}>
       {sign && <span className="mr-0.5">{sign}</span>}
-      <span className={`${sizeClasses.prefix} text-[#94949C] mr-1`}>R$</span>
+      <span className={`${sizeClasses.prefix} text-ink-muted mr-1`}>R$</span>
       <span>{integerPart}</span>
       {decimalPart && (
-        <span className={`${sizeClasses.cents} ${mutedCents ? 'text-[#94949C]' : ''}`}>
+        <span className={`${sizeClasses.cents} ${mutedCents ? 'text-ink-muted' : ''}`}>
           ,{decimalPart}
         </span>
       )}

@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   Plus,
   Trash2,
   ToggleLeft,
@@ -20,7 +22,10 @@ import {
   getMonthKey,
   toISODate,
 } from '../../engine/formatters';
-import { CategoryBucket, RecurrenceFrequency } from '../../types/finance';
+import { getRecurringRuleAmountForMonth } from '../../engine/projections';
+import { CategoryBucket, RecurrenceFrequency, RecurringRuleAmountChange } from '../../types/finance';
+import { InfoTooltip } from '../ui/InfoTooltip';
+import { Money } from '../ui/Money';
 
 const SOFT_COLORS = [
   '#475569',
@@ -29,6 +34,7 @@ const SOFT_COLORS = [
   '#A6544E',
   '#6E6282',
   '#8F6B7A',
+  '#9E7458',
   '#3A7268',
   '#2D6A54',
 ];
@@ -42,6 +48,10 @@ export const PlanningView: React.FC = () => {
     addRecurringRule,
     toggleRecurringRule,
     deleteRecurringRule,
+    addRecurringRuleAmountChange,
+    updateRecurringRuleAmountChange,
+    deleteRecurringRuleAmountChange,
+    materializeRecurringRules,
     addGoal,
     updateGoalProgress,
     deleteGoal,
@@ -64,13 +74,57 @@ export const PlanningView: React.FC = () => {
   const [recType, setRecType] = useState<'income' | 'expense'>('expense');
   const [recDay, setRecDay] = useState('10');
   const [recFreq] = useState<RecurrenceFrequency>('monthly');
-  const [recCat] = useState('cat_housing');
+  const [recCat, setRecCat] = useState('');
+  const [recSource, setRecSource] = useState('');
+  const [materializing, setMaterializing] = useState(false);
+  const [materializeFeedback, setMaterializeFeedback] = useState<string | null>(null);
+
+  // Scheduled amount changes (FV-020) inline panel state
+  const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
+  const [newChangeMonth, setNewChangeMonth] = useState<string>(() =>
+    addMonthsToKey(getMonthKey(new Date()), 1)
+  );
+  const [newChangeAmount, setNewChangeAmount] = useState('');
+  const [newChangeNote, setNewChangeNote] = useState('');
+  const [changeFormError, setChangeFormError] = useState<string | null>(null);
+  const [savingChange, setSavingChange] = useState(false);
+
+  const [editingChangeId, setEditingChangeId] = useState<string | null>(null);
+  const [editChangeMonth, setEditChangeMonth] = useState('');
+  const [editChangeAmount, setEditChangeAmount] = useState('');
+  const [editChangeNote, setEditChangeNote] = useState('');
+  const [editChangeError, setEditChangeError] = useState<string | null>(null);
 
   const [goalName, setGoalName] = useState('');
   const [goalTarget, setGoalTarget] = useState('');
   const [goalCurrent, setGoalCurrent] = useState('');
   const [goalMonthly, setGoalMonthly] = useState('');
-  const [goalDeadline] = useState('2027-12-31');
+  const [goalDeadline, setGoalDeadline] = useState(() => {
+    const d = new Date();
+    d.setFullYear(d.getFullYear() + 1);
+    return toISODate(d);
+  });
+
+  const recCategories = useMemo(
+    () => state.categories.filter((c) => c.type === recType),
+    [state.categories, recType]
+  );
+
+  useEffect(() => {
+    if (!recCategories.some((c) => c.id === recCat)) {
+      setRecCat(recCategories[0]?.id || state.categories[0]?.id || '');
+    }
+  }, [recCategories, recCat, state.categories]);
+
+  useEffect(() => {
+    const allSources = [
+      ...state.accounts.map((a) => a.id),
+      ...(recType === 'expense' ? state.creditCards.map((c) => c.id) : []),
+    ];
+    if (!allSources.includes(recSource)) {
+      setRecSource(state.accounts[0]?.id || '');
+    }
+  }, [state.accounts, state.creditCards, recType, recSource]);
 
   const expenseCategories = useMemo(
     () => state.categories.filter((c) => c.type === 'expense'),
@@ -123,29 +177,168 @@ export const PlanningView: React.FC = () => {
     }
     const surplusSavings = Math.max(0, monthIncome - essential - lifestyle);
     const totalSavings = Math.max(savings, surplusSavings);
-    const base = Math.max(1, monthIncome);
+    const hasIncome = monthIncome > 0;
     return {
       essential,
       lifestyle,
       savings: totalSavings,
-      essentialPct: (essential / base) * 100,
-      lifestylePct: (lifestyle / base) * 100,
-      savingsPct: (totalSavings / base) * 100,
+      essentialPct: hasIncome ? (essential / monthIncome) * 100 : 0,
+      lifestylePct: hasIncome ? (lifestyle / monthIncome) * 100 : 0,
+      savingsPct: hasIncome ? (totalSavings / monthIncome) * 100 : 0,
     };
   }, [expenseCategories, spentByCategory, monthIncome]);
+
+  const materializedRuleIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of state.transactions) {
+      if (!tx.recurringRuleId) continue;
+      const key = tx.creditCardId ? tx.billingMonth || tx.date.slice(0, 7) : tx.date.slice(0, 7);
+      if (key === selectedMonth) set.add(tx.recurringRuleId);
+    }
+    return set;
+  }, [state.transactions, selectedMonth]);
+
+  const pendingRecurringCount = useMemo(
+    () => state.recurringRules.filter((r) => r.active && !materializedRuleIds.has(r.id)).length,
+    [state.recurringRules, materializedRuleIds]
+  );
+
+  const handleMaterialize = async (ruleId?: string) => {
+    setMaterializing(true);
+    setMaterializeFeedback(null);
+    const { created, skipped } = await materializeRecurringRules(selectedMonth, ruleId);
+    setMaterializing(false);
+    if (created > 0) {
+      setMaterializeFeedback(
+        `${created} ${created === 1 ? 'lançamento gerado' : 'lançamentos gerados'} em ${formatMonthFull(selectedMonth)}${skipped > 0 ? ` (${skipped} já existiam)` : ''}.`
+      );
+    } else if (skipped > 0) {
+      setMaterializeFeedback(`Recorrências de ${formatMonthFull(selectedMonth)} já foram lançadas.`);
+    }
+    setTimeout(() => setMaterializeFeedback(null), 5000);
+  };
+
+  const resolveEffectiveDateFromMonth = (monthVal: string, ruleStartDate: string): string => {
+    const startMonth = ruleStartDate.slice(0, 7);
+    if (monthVal === startMonth) return ruleStartDate;
+    return `${monthVal}-01`;
+  };
+
+  const handleToggleChangesPanel = (ruleId: string) => {
+    if (expandedRuleId === ruleId) {
+      setExpandedRuleId(null);
+      setEditingChangeId(null);
+      setChangeFormError(null);
+      setEditChangeError(null);
+      return;
+    }
+    setExpandedRuleId(ruleId);
+    setEditingChangeId(null);
+    setNewChangeMonth(addMonthsToKey(selectedMonth, 1));
+    setNewChangeAmount('');
+    setNewChangeNote('');
+    setChangeFormError(null);
+    setEditChangeError(null);
+  };
+
+  const handleAddAmountChange = async (e: React.FormEvent, ruleId: string, ruleStartDate: string) => {
+    e.preventDefault();
+    setChangeFormError(null);
+    const val = parseFloat(newChangeAmount.replace(',', '.'));
+    if (Number.isNaN(val) || val <= 0) {
+      setChangeFormError('Informe um valor maior que zero.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}$/.test(newChangeMonth)) {
+      setChangeFormError('Informe um mês de vigência válido.');
+      return;
+    }
+
+    const effectiveFrom = resolveEffectiveDateFromMonth(newChangeMonth, ruleStartDate);
+    setSavingChange(true);
+    try {
+      await addRecurringRuleAmountChange(ruleId, {
+        amount: val,
+        effectiveFrom,
+        note: newChangeNote.trim() || undefined,
+      });
+      setNewChangeAmount('');
+      setNewChangeNote('');
+      setNewChangeMonth(addMonthsToKey(newChangeMonth, 1));
+    } catch (err) {
+      setChangeFormError(err instanceof Error ? err.message : 'Erro ao programar alteração.');
+    } finally {
+      setSavingChange(false);
+    }
+  };
+
+  const handleStartEditChange = (change: RecurringRuleAmountChange) => {
+    setEditingChangeId(change.id);
+    setEditChangeMonth(change.effectiveFrom.slice(0, 7));
+    setEditChangeAmount(String(change.amount));
+    setEditChangeNote(change.note || '');
+    setEditChangeError(null);
+  };
+
+  const handleSaveEditChange = async (
+    e: React.FormEvent,
+    ruleId: string,
+    changeId: string,
+    ruleStartDate: string
+  ) => {
+    e.preventDefault();
+    setEditChangeError(null);
+    const val = parseFloat(editChangeAmount.replace(',', '.'));
+    if (Number.isNaN(val) || val <= 0) {
+      setEditChangeError('Informe um valor maior que zero.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}$/.test(editChangeMonth)) {
+      setEditChangeError('Informe um mês de vigência válido.');
+      return;
+    }
+
+    const effectiveFrom = resolveEffectiveDateFromMonth(editChangeMonth, ruleStartDate);
+    setSavingChange(true);
+    try {
+      await updateRecurringRuleAmountChange(ruleId, changeId, {
+        amount: val,
+        effectiveFrom,
+        note: editChangeNote.trim(),
+      });
+      setEditingChangeId(null);
+    } catch (err) {
+      setEditChangeError(err instanceof Error ? err.message : 'Erro ao atualizar alteração.');
+    } finally {
+      setSavingChange(false);
+    }
+  };
+
+  const handleDeleteAmountChange = async (ruleId: string, changeId: string) => {
+    setChangeFormError(null);
+    try {
+      await deleteRecurringRuleAmountChange(ruleId, changeId);
+      if (editingChangeId === changeId) setEditingChangeId(null);
+    } catch (err) {
+      setChangeFormError(err instanceof Error ? err.message : 'Erro ao remover alteração.');
+    }
+  };
 
   const handleAddRecurring = (e: React.FormEvent) => {
     e.preventDefault();
     const val = parseFloat(recAmount.replace(',', '.'));
-    if (!recDesc.trim() || Number.isNaN(val) || val <= 0) return;
+    const categoryId = recCat || recCategories[0]?.id || state.categories[0]?.id;
+    if (!recDesc.trim() || Number.isNaN(val) || val <= 0 || !categoryId) return;
+    const isCard = state.creditCards.some((c) => c.id === recSource);
     addRecurringRule({
       description: recDesc.trim(),
       amount: val,
       type: recType,
-      categoryId: recCat,
-      accountId: state.accounts[0]?.id,
+      categoryId,
+      accountId: isCard ? undefined : recSource || state.accounts[0]?.id,
+      creditCardId: isCard && recType === 'expense' ? recSource : undefined,
       frequency: recFreq,
-      dayOfMonth: Math.min(28, Math.max(1, parseInt(recDay, 10) || 10)),
+      dayOfMonth: Math.min(31, Math.max(1, parseInt(recDay, 10) || 10)),
       startDate: toISODate(new Date()),
       active: true,
       isFixed: true,
@@ -176,17 +369,17 @@ export const PlanningView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7">
       {/* Header + Segmented Switch */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#18181B]">Planejamento</h1>
-          <p className="text-xs text-[#63636B] mt-1">
+          <h1 className="text-xl font-semibold tracking-tight text-ink-primary">Planejamento</h1>
+          <p className="text-xs text-ink-secondary mt-1">
             Orçamentos mensais, contas recorrentes que alimentam projeções e metas financeiras
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg bg-[#EFEFEA] p-1 self-start">
+        <div className="inline-flex rounded-lg bg-surface-subtle p-1 self-start">
           {[
             { id: 'budgets', label: 'Orçamentos' },
             { id: 'recurring', label: `Recorrências (${state.recurringRules.length})` },
@@ -196,7 +389,9 @@ export const PlanningView: React.FC = () => {
               key={tab.id}
               onClick={() => setSubTab(tab.id as typeof subTab)}
               className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                subTab === tab.id ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#63636B]'
+                subTab === tab.id
+                  ? 'bg-surface text-ink-primary shadow-xs'
+                  : 'text-ink-secondary hover:text-ink-primary'
               }`}
             >
               {tab.label}
@@ -211,36 +406,37 @@ export const PlanningView: React.FC = () => {
           {/* Month Switcher + Custom Category Action */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="inline-flex items-center gap-2">
-              <div className="inline-flex items-center rounded-lg bg-white border border-[#EAEAE6] p-0.5">
+              <div className="inline-flex items-center rounded-lg bg-surface border border-hairline p-0.5">
                 <button
                   type="button"
                   onClick={() => setSelectedMonth((m) => addMonthsToKey(m, -1))}
-                  className="p-1.5 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#F2F2EE] cursor-pointer"
+                  className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
                   title="Mês anterior"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
-                <span className="px-3 text-xs font-semibold text-[#18181B] min-w-32 text-center">
+                <span className="px-3 text-xs font-semibold text-ink-primary min-w-32 text-center">
                   {formatMonthFull(selectedMonth)}
                 </span>
                 <button
                   type="button"
                   onClick={() => setSelectedMonth((m) => addMonthsToKey(m, 1))}
-                  className="p-1.5 rounded-md text-[#63636B] hover:text-[#18181B] hover:bg-[#F2F2EE] cursor-pointer"
+                  className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
                   title="Próximo mês"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
-              <span className="text-[11px] text-[#94949C]">
+              <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
                 Orçamento mensal · renova todo mês
+                <InfoTooltip metricKey="budgetEnvelope" />
               </span>
             </div>
 
             <button
               type="button"
               onClick={() => setShowNewCatForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#E5E5E0] hover:bg-[#F2F2EE] text-xs font-medium text-[#18181B] cursor-pointer self-start sm:self-auto"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface border border-hairline hover:bg-surface-subtle text-xs font-medium text-ink-primary transition-colors cursor-pointer self-start sm:self-auto"
             >
               <Plus className="h-3.5 w-3.5" />
               Nova categoria
@@ -250,60 +446,78 @@ export const PlanningView: React.FC = () => {
           {showNewCatForm && (
             <form
               onSubmit={handleAddCategory}
-              className="rounded-2xl bg-white border border-[#E5E5E0] p-5 space-y-4"
+              className="rounded-2xl bg-surface border border-hairline p-5 space-y-4"
             >
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#18181B]">
+                <h3 className="text-xs font-semibold text-ink-primary">
                   Criar categoria de orçamento mensal
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowNewCatForm(false)}
-                  className="p-1 rounded-md text-[#94949C] hover:text-[#18181B] cursor-pointer"
+                  className="p-1 rounded-md text-ink-muted hover:text-ink-primary transition-colors cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <input
-                  autoFocus
-                  required
-                  placeholder="Nome (ex: Pets, Viagens, Cursos)"
-                  value={newCatName}
-                  onChange={(e) => setNewCatName(e.target.value)}
-                  className="sm:col-span-2 px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] focus:border-[#2B5F8A] focus:bg-white text-xs text-[#18181B] outline-none"
-                />
-                <select
-                  value={newCatBucket}
-                  onChange={(e) =>
-                    setNewCatBucket(e.target.value as Exclude<CategoryBucket, 'income'>)
-                  }
-                  className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-                >
-                  <option value="essential">Essenciais (50%)</option>
-                  <option value="lifestyle">Estilo de vida (30%)</option>
-                  <option value="savings">Poupança & Metas (20%)</option>
-                </select>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="Teto mensal (R$)"
-                  value={newCatBudget}
-                  onChange={(e) => setNewCatBudget(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] tabular-nums outline-none"
-                />
+                <div className="sm:col-span-2">
+                  <label htmlFor="cat-name" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                    Nome da categoria
+                  </label>
+                  <input
+                    id="cat-name"
+                    autoFocus
+                    required
+                    placeholder="Ex: Pets, Viagens, Cursos"
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted outline-none transition-colors"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cat-bucket" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                    Grupo (50/30/20)
+                  </label>
+                  <select
+                    id="cat-bucket"
+                    value={newCatBucket}
+                    onChange={(e) =>
+                      setNewCatBucket(e.target.value as Exclude<CategoryBucket, 'income'>)
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                  >
+                    <option value="essential">Essenciais (50%)</option>
+                    <option value="lifestyle">Estilo de vida (30%)</option>
+                    <option value="savings">Poupança & Metas (20%)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="cat-budget" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                    Teto mensal (R$)
+                  </label>
+                  <input
+                    id="cat-budget"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0,00"
+                    value={newCatBudget}
+                    onChange={(e) => setNewCatBudget(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-[#63636B]">Cor:</span>
+                  <span className="text-[11px] text-ink-secondary">Cor:</span>
                   {SOFT_COLORS.map((color) => (
                     <button
                       key={color}
                       type="button"
                       onClick={() => setNewCatColor(color)}
                       className={`h-5 w-5 rounded-full cursor-pointer transition-transform ${
-                        newCatColor === color ? 'ring-2 ring-offset-2 ring-[#1F2937] scale-110' : ''
+                        newCatColor === color ? 'ring-2 ring-offset-2 ring-action-primary scale-110' : ''
                       }`}
                       style={{ backgroundColor: color }}
                     />
@@ -311,7 +525,7 @@ export const PlanningView: React.FC = () => {
                 </div>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
                 >
                   Criar categoria
                 </button>
@@ -320,17 +534,18 @@ export const PlanningView: React.FC = () => {
           )}
 
           {/* 50/30/20 Overview */}
-          <section className="rounded-2xl bg-white border border-[#EAEAE6] p-6">
+          <section className="rounded-2xl bg-surface border border-hairline p-6">
             <div className="flex items-center justify-between mb-5">
-              <h2 className="text-sm font-semibold text-[#18181B]">
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
                 Equilíbrio da renda · Regra 50 / 30 / 20
+                <InfoTooltip metricKey="rule503020" />
               </h2>
-              <span className="text-xs text-[#63636B] tabular-nums">
-                Receita do mês: <strong className="text-[#18181B]">{formatBRL(monthIncome)}</strong>
+              <span className="text-xs text-ink-secondary tabular-nums">
+                Receita do mês: <strong className="text-ink-primary">{formatBRL(monthIncome)}</strong>
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:divide-x md:divide-[#EAEAE6]">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:divide-x md:divide-hairline">
               {[
                 {
                   title: 'Essenciais (meta ≤ 50%)',
@@ -356,19 +571,19 @@ export const PlanningView: React.FC = () => {
               ].map((b, idx) => (
                 <div key={b.title} className={idx > 0 ? 'md:pl-6' : ''}>
                   <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="text-[#63636B]">{b.title}</span>
+                    <span className="text-ink-secondary">{b.title}</span>
                     <span
                       className={`font-semibold tabular-nums ${
-                        b.ok ? 'text-[#1F6E52]' : 'text-[#9A671A]'
+                        b.ok ? 'text-positive' : 'text-warning'
                       }`}
                     >
                       {formatPercent(b.pct, 1)}
                     </span>
                   </div>
-                  <p className="text-lg font-semibold text-[#18181B] tabular-nums">
-                    {formatBRL(b.value)}
-                  </p>
-                  <div className="h-1.5 w-full rounded-full bg-[#EFEFEA] mt-2.5 overflow-hidden">
+                  <div className="mt-1">
+                    <Money value={b.value} size="lg" className="text-ink-primary" />
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-surface-subtle mt-2.5 overflow-hidden">
                     <div
                       className="h-full rounded-full"
                       style={{
@@ -395,7 +610,7 @@ export const PlanningView: React.FC = () => {
               return (
                 <div
                   key={cat.id}
-                  className="rounded-2xl bg-white border border-[#EAEAE6] p-5 space-y-3"
+                  className="group rounded-2xl bg-surface border border-hairline p-5 space-y-3"
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -403,14 +618,14 @@ export const PlanningView: React.FC = () => {
                         className="h-2.5 w-2.5 rounded-full opacity-85"
                         style={{ backgroundColor: cat.color }}
                       />
-                      <span className="text-sm font-medium text-[#18181B]">{cat.name}</span>
+                      <span className="text-sm font-medium text-ink-primary">{cat.name}</span>
                       {over && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FDF2F1] text-[#B4433B] font-medium">
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-negative-bg text-negative font-medium">
                           Acima do teto
                         </span>
                       )}
                       {warn && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FBF6EC] text-[#9A671A] font-medium">
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-warning-bg text-warning font-medium">
                           Próximo ao limite
                         </span>
                       )}
@@ -428,7 +643,7 @@ export const PlanningView: React.FC = () => {
                         className="flex items-center gap-1.5"
                       >
                         <div className="relative">
-                          <span className="text-[11px] text-[#94949C] absolute left-2 top-1/2 -translate-y-1/2">
+                          <span className="text-[11px] text-ink-muted absolute left-2 top-1/2 -translate-y-1/2">
                             R$
                           </span>
                           <input
@@ -441,13 +656,13 @@ export const PlanningView: React.FC = () => {
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') setEditingBudgetId(null);
                             }}
-                            className="w-28 pl-7 pr-2 py-1 rounded-lg bg-[#F8F8F6] border border-[#2B5F8A] text-xs text-[#18181B] tabular-nums outline-none"
+                            className="w-28 pl-7 pr-2 py-1 rounded-lg bg-canvas border border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none transition-colors"
                           />
                         </div>
                         <button
                           type="submit"
                           title="Salvar teto"
-                          className="p-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white cursor-pointer"
+                          className="p-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white transition-colors cursor-pointer"
                         >
                           <Check className="h-3 w-3" />
                         </button>
@@ -455,26 +670,26 @@ export const PlanningView: React.FC = () => {
                           type="button"
                           onClick={() => setEditingBudgetId(null)}
                           title="Cancelar"
-                          className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#F2F2EE] cursor-pointer"
+                          className="p-1.5 rounded-lg text-ink-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
                         >
                           <X className="h-3 w-3" />
                         </button>
                       </form>
                     ) : (
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => {
                             setEditingBudgetId(cat.id);
                             setEditingBudgetVal(String(budget));
                           }}
-                          className="text-xs text-[#94949C] hover:text-[#18181B] cursor-pointer"
+                          className="text-xs px-2 py-1 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
                         >
                           Editar teto
                         </button>
                         <button
                           onClick={() => deleteCategory(cat.id)}
                           title="Excluir categoria"
-                          className="p-1 rounded-md text-[#94949C] opacity-40 hover:opacity-100 hover:text-[#B4433B] hover:bg-[#FDF2F1] transition-all cursor-pointer"
+                          className="p-1.5 rounded-lg text-ink-muted opacity-40 group-hover:opacity-100 hover:text-negative hover:bg-negative-bg transition-all cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -483,16 +698,16 @@ export const PlanningView: React.FC = () => {
                   </div>
 
                   <div className="flex items-baseline justify-between text-xs tabular-nums">
-                    <span className="text-[#18181B] font-semibold">{formatBRL(spent)}</span>
-                    <span className="text-[#94949C]">
+                    <Money value={spent} size="md" className="text-ink-primary" />
+                    <span className="text-ink-muted">
                       de {formatBRL(budget)} ({formatPercent(pct, 0)})
                     </span>
                   </div>
 
-                  <div className="h-1.5 w-full rounded-full bg-[#EFEFEA] overflow-hidden">
+                  <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        over ? 'bg-[#B4433B]' : warn ? 'bg-[#C49A52]' : 'bg-[#2B5F8A]'
+                        over ? 'bg-negative' : warn ? 'bg-warning' : 'bg-projection'
                       }`}
                       style={{ width: `${Math.min(100, pct)}%` }}
                     />
@@ -507,95 +722,484 @@ export const PlanningView: React.FC = () => {
       {/* RECURRING RULES TAB */}
       {subTab === 'recurring' && (
         <div className="space-y-5">
+          {/* Month Switcher + Materialize All */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-2">
+              <div className="inline-flex items-center rounded-lg bg-surface border border-hairline p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => addMonthsToKey(m, -1))}
+                  className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
+                  title="Mês anterior"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="px-3 text-xs font-semibold text-ink-primary min-w-32 text-center">
+                  {formatMonthFull(selectedMonth)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth((m) => addMonthsToKey(m, 1))}
+                  className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
+                  title="Próximo mês"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                {pendingRecurringCount > 0
+                  ? `${pendingRecurringCount} ${pendingRecurringCount === 1 ? 'pendente' : 'pendentes'} no mês`
+                  : 'Tudo lançado no mês'}
+                <InfoTooltip metricKey="recurringRulesImpact" />
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={materializing || pendingRecurringCount === 0}
+              onClick={() => void handleMaterialize()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {materializing
+                ? 'Lançando...'
+                : `Lançar todas do mês${pendingRecurringCount > 0 ? ` (${pendingRecurringCount})` : ''}`}
+            </button>
+          </div>
+
+          {materializeFeedback && (
+            <div className="px-4 py-2.5 rounded-xl bg-positive-bg border border-positive-border text-xs text-positive">
+              {materializeFeedback}
+            </div>
+          )}
+
           <form
             onSubmit={handleAddRecurring}
-            className="grid grid-cols-1 sm:grid-cols-6 gap-3 p-4 rounded-2xl bg-white border border-[#EAEAE6]"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end p-4 rounded-2xl bg-surface border border-hairline"
           >
-            <input
-              required
-              placeholder="Descrição (ex: Salário, Aluguel)"
-              value={recDesc}
-              onChange={(e) => setRecDesc(e.target.value)}
-              className="sm:col-span-2 px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
-            <input
-              required
-              type="number"
-              step="0.01"
-              placeholder="Valor (R$)"
-              value={recAmount}
-              onChange={(e) => setRecAmount(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] tabular-nums outline-none"
-            />
-            <select
-              value={recType}
-              onChange={(e) => setRecType(e.target.value as 'income' | 'expense')}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            >
-              <option value="expense">Despesa fixa</option>
-              <option value="income">Receita recorrente</option>
-            </select>
-            <input
-              type="number"
-              min="1"
-              max="28"
-              placeholder="Dia do mês"
-              value={recDay}
-              onChange={(e) => setRecDay(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
+            <div className="sm:col-span-2">
+              <label htmlFor="rec-desc" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Descrição
+              </label>
+              <input
+                id="rec-desc"
+                required
+                placeholder="Ex: Salário, Aluguel"
+                value={recDesc}
+                onChange={(e) => setRecDesc(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-amount" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Valor (R$)
+              </label>
+              <input
+                id="rec-amount"
+                required
+                type="number"
+                step="0.01"
+                min="0.01"
+                placeholder="0,00"
+                value={recAmount}
+                onChange={(e) => setRecAmount(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-type" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Tipo
+              </label>
+              <select
+                id="rec-type"
+                value={recType}
+                onChange={(e) => setRecType(e.target.value as 'income' | 'expense')}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+              >
+                <option value="expense">Despesa fixa</option>
+                <option value="income">Receita recorrente</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="rec-cat" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Categoria
+              </label>
+              <select
+                id="rec-cat"
+                value={recCat}
+                onChange={(e) => setRecCat(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+              >
+                {recCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="rec-day" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Dia do mês
+              </label>
+              <input
+                id="rec-day"
+                type="number"
+                min="1"
+                max="31"
+                placeholder="1 a 31"
+                value={recDay}
+                onChange={(e) => setRecDay(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+              />
+            </div>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" /> Adicionar
             </button>
           </form>
 
-          <div className="rounded-2xl bg-white border border-[#EAEAE6] divide-y divide-[#F2F2EE]">
+          <div className="rounded-2xl bg-surface border border-hairline divide-y divide-hairline">
             {state.recurringRules.map((rule) => {
               const cat = state.categories.find((c) => c.id === rule.categoryId);
+              const alreadyMaterialized = materializedRuleIds.has(rule.id);
+              const effectiveAmount = getRecurringRuleAmountForMonth(rule, selectedMonth);
+              const amountChanges = rule.amountChanges || [];
+              const hasAdjustedInMonth = Math.abs(effectiveAmount - rule.amount) > 0.001;
+              const isExpanded = expandedRuleId === rule.id;
+
               return (
                 <div
                   key={rule.id}
-                  className={`flex items-center justify-between px-6 py-4 transition-opacity ${
-                    rule.active ? '' : 'opacity-45'
-                  }`}
+                  className={`transition-colors ${rule.active ? '' : 'opacity-50'}`}
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#18181B] truncate">{rule.description}</p>
-                    <p className="text-xs text-[#94949C] mt-0.5">
-                      Todo dia {rule.dayOfMonth} · {cat?.name || 'Geral'} ·{' '}
-                      {rule.creditCardId ? 'Cartão de crédito' : 'Conta bancária'}
-                    </p>
+                  <div className="group flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 hover:bg-surface-hover transition-colors">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-medium text-ink-primary truncate">
+                          {rule.description}
+                        </p>
+                        {alreadyMaterialized && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-positive-bg text-positive shrink-0">
+                            <Check className="h-2.5 w-2.5" />
+                            Lançado
+                          </span>
+                        )}
+                        {hasAdjustedInMonth && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-projection-bg text-projection shrink-0">
+                            Valor reajustado
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-ink-muted mt-0.5">
+                        Todo dia {rule.dayOfMonth} · {cat?.name || 'Geral'} ·{' '}
+                        {rule.creditCardId ? 'Cartão de crédito' : 'Conta bancária'}
+                        {hasAdjustedInMonth && (
+                          <> · Valor inicial {formatBRL(rule.amount)}</>
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      <Money
+                        value={rule.type === 'income' ? effectiveAmount : -effectiveAmount}
+                        showSign={rule.type === 'income'}
+                        size="md"
+                        className={rule.type === 'income' ? 'text-positive' : 'text-ink-primary'}
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleChangesPanel(rule.id)}
+                          className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md border transition-colors cursor-pointer ${
+                            isExpanded || amountChanges.length > 0
+                              ? 'bg-projection-bg border-projection/30 text-projection font-medium'
+                              : 'bg-surface border-hairline hover:bg-surface-subtle text-ink-secondary hover:text-ink-primary'
+                          }`}
+                          title="Programar alteração de valor a partir de um mês"
+                        >
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          <span>
+                            Reajustes{amountChanges.length > 0 ? ` (${amountChanges.length})` : ''}
+                          </span>
+                        </button>
+                        {rule.active && !alreadyMaterialized && (
+                          <button
+                            type="button"
+                            disabled={materializing}
+                            onClick={() => void handleMaterialize(rule.id)}
+                            className="text-xs px-2.5 py-1 rounded-md bg-surface border border-hairline hover:bg-surface-subtle text-ink-primary font-medium transition-colors cursor-pointer disabled:opacity-40"
+                            title={`Gerar lançamento em ${formatMonthFull(selectedMonth)}`}
+                          >
+                            Lançar no mês
+                          </button>
+                        )}
+                        <button
+                          onClick={() => toggleRecurringRule(rule.id)}
+                          className="text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+                          title={rule.active ? 'Pausar recorrência' : 'Ativar recorrência'}
+                        >
+                          {rule.active ? (
+                            <ToggleRight className="h-5 w-5 text-projection" />
+                          ) : (
+                            <ToggleLeft className="h-5 w-5" />
+                          )}
+                        </button>
+                        <button
+                          onClick={() => deleteRecurringRule(rule.id)}
+                          title="Excluir recorrência"
+                          className="p-1.5 rounded-lg text-ink-muted opacity-40 group-hover:opacity-100 hover:text-negative hover:bg-negative-bg transition-all cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-4 shrink-0 ml-3">
-                    <span
-                      className={`text-sm font-semibold tabular-nums ${
-                        rule.type === 'income' ? 'text-[#1F6E52]' : 'text-[#18181B]'
-                      }`}
-                    >
-                      {rule.type === 'income' ? '+' : '−'}
-                      {formatBRL(rule.amount)}
-                    </span>
-                    <button
-                      onClick={() => toggleRecurringRule(rule.id)}
-                      className="text-[#63636B] hover:text-[#18181B] cursor-pointer"
-                      title={rule.active ? 'Pausar recorrência' : 'Ativar recorrência'}
-                    >
-                      {rule.active ? (
-                        <ToggleRight className="h-5 w-5 text-[#2B5F8A]" />
-                      ) : (
-                        <ToggleLeft className="h-5 w-5" />
+
+                  {isExpanded && (
+                    <div className="px-6 py-4 bg-canvas/70 border-t border-hairline space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-semibold text-ink-primary">
+                            Alterações programadas de valor
+                          </h4>
+                          <p className="text-[11px] text-ink-secondary">
+                            Valor inicial: <strong className="text-ink-primary tabular-nums">{formatBRL(rule.amount)}</strong> (desde {formatDateBR(rule.startDate)}). Meses anteriores preservam o valor vigente na época.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleChangesPanel(rule.id)}
+                          className="p-1 rounded-md text-ink-muted hover:text-ink-primary self-end sm:self-auto cursor-pointer"
+                          title="Fechar painel"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {amountChanges.length > 0 && (
+                        <div className="rounded-xl bg-surface border border-hairline divide-y divide-hairline">
+                          {amountChanges.map((ch) =>
+                            editingChangeId === ch.id ? (
+                              <form
+                                key={ch.id}
+                                onSubmit={(e) =>
+                                  void handleSaveEditChange(e, rule.id, ch.id, rule.startDate)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    setEditingChangeId(null);
+                                    setEditChangeError(null);
+                                  }
+                                }}
+                                className="p-3 space-y-2"
+                              >
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                                  <div>
+                                    <label className="block text-[10px] font-medium text-ink-secondary mb-1">
+                                      A partir do mês
+                                    </label>
+                                    <input
+                                      type="month"
+                                      required
+                                      value={editChangeMonth}
+                                      onChange={(e) => {
+                                        setEditChangeMonth(e.target.value);
+                                        setEditChangeError(null);
+                                      }}
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium text-ink-secondary mb-1">
+                                      Novo valor (R$)
+                                    </label>
+                                    <input
+                                      autoFocus
+                                      type="number"
+                                      step="0.01"
+                                      min="0.01"
+                                      required
+                                      value={editChangeAmount}
+                                      onChange={(e) => {
+                                        setEditChangeAmount(e.target.value);
+                                        setEditChangeError(null);
+                                      }}
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-medium text-ink-secondary mb-1">
+                                      Observação (opcional)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      maxLength={255}
+                                      placeholder="Ex: Reajuste anual"
+                                      value={editChangeNote}
+                                      onChange={(e) => setEditChangeNote(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted outline-none"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-1.5 justify-end">
+                                    <button
+                                      type="submit"
+                                      disabled={savingChange}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Check className="h-3 w-3" /> Salvar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingChangeId(null);
+                                        setEditChangeError(null);
+                                      }}
+                                      className="p-1.5 rounded-lg text-ink-secondary hover:bg-surface-subtle cursor-pointer"
+                                      title="Cancelar"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                {editChangeError && (
+                                  <p className="text-[11px] text-negative">{editChangeError}</p>
+                                )}
+                              </form>
+                            ) : (
+                              <div
+                                key={ch.id}
+                                className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-medium text-ink-primary">
+                                    A partir de {formatMonthFull(ch.effectiveFrom.slice(0, 7))}
+                                  </span>
+                                  <span className="text-ink-muted ml-2">
+                                    ({formatDateBR(ch.effectiveFrom)})
+                                  </span>
+                                  {ch.note && (
+                                    <span className="text-ink-secondary ml-2">· {ch.note}</span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <Money
+                                    value={rule.type === 'income' ? ch.amount : -ch.amount}
+                                    showSign={rule.type === 'income'}
+                                    size="sm"
+                                    className={
+                                      rule.type === 'income' ? 'text-positive' : 'text-ink-primary'
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditChange(ch)}
+                                    title="Editar alteração"
+                                    className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-subtle cursor-pointer"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteAmountChange(rule.id, ch.id)}
+                                    title="Remover alteração"
+                                    className="p-1 rounded-md text-ink-muted hover:text-negative hover:bg-negative-bg cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          )}
+                        </div>
                       )}
-                    </button>
-                    <button
-                      onClick={() => deleteRecurringRule(rule.id)}
-                      className="text-[#94949C] hover:text-[#B4433B] cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
+
+                      <form
+                        onSubmit={(e) => void handleAddAmountChange(e, rule.id, rule.startDate)}
+                        className="space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                          <div>
+                            <label
+                              htmlFor={`change-month-${rule.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Vigente a partir do mês
+                            </label>
+                            <input
+                              id={`change-month-${rule.id}`}
+                              type="month"
+                              required
+                              value={newChangeMonth}
+                              onChange={(e) => {
+                                setNewChangeMonth(e.target.value);
+                                setChangeFormError(null);
+                              }}
+                              className={`w-full px-3 py-1.5 rounded-lg bg-surface border text-xs text-ink-primary outline-none transition-colors ${
+                                changeFormError
+                                  ? 'border-negative'
+                                  : 'border-hairline focus:border-projection'
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`change-amount-${rule.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Novo valor (R$)
+                            </label>
+                            <input
+                              id={`change-amount-${rule.id}`}
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required
+                              placeholder="0,00"
+                              value={newChangeAmount}
+                              onChange={(e) => {
+                                setNewChangeAmount(e.target.value);
+                                setChangeFormError(null);
+                              }}
+                              className={`w-full px-3 py-1.5 rounded-lg bg-surface border text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors ${
+                                changeFormError
+                                  ? 'border-negative'
+                                  : 'border-hairline focus:border-projection'
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`change-note-${rule.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Motivo (opcional)
+                            </label>
+                            <input
+                              id={`change-note-${rule.id}`}
+                              type="text"
+                              maxLength={255}
+                              placeholder="Ex: Reajuste IGPM, mudança de plano"
+                              value={newChangeNote}
+                              onChange={(e) => setNewChangeNote(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary placeholder-ink-muted outline-none transition-colors"
+                            />
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={savingChange}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            {savingChange ? 'Salvando...' : 'Programar valor'}
+                          </button>
+                        </div>
+                        {changeFormError && (
+                          <p className="text-[11px] text-negative">{changeFormError}</p>
+                        )}
+                      </form>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -608,40 +1212,83 @@ export const PlanningView: React.FC = () => {
         <div className="space-y-5">
           <form
             onSubmit={handleAddGoal}
-            className="grid grid-cols-1 sm:grid-cols-6 gap-3 p-4 rounded-2xl bg-white border border-[#EAEAE6]"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end p-4 rounded-2xl bg-surface border border-hairline"
           >
-            <input
-              required
-              placeholder="Nome da meta (ex: Reserva)"
-              value={goalName}
-              onChange={(e) => setGoalName(e.target.value)}
-              className="sm:col-span-2 px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
-            <input
-              required
-              type="number"
-              placeholder="Objetivo (R$)"
-              value={goalTarget}
-              onChange={(e) => setGoalTarget(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
-            <input
-              type="number"
-              placeholder="Acumulado (R$)"
-              value={goalCurrent}
-              onChange={(e) => setGoalCurrent(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
-            <input
-              type="number"
-              placeholder="Aporte/mês (R$)"
-              value={goalMonthly}
-              onChange={(e) => setGoalMonthly(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-            />
+            <div className="sm:col-span-2">
+              <label htmlFor="goal-name" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Nome da meta
+              </label>
+              <input
+                id="goal-name"
+                required
+                placeholder="Ex: Reserva de emergência"
+                value={goalName}
+                onChange={(e) => setGoalName(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-target" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Objetivo (R$)
+              </label>
+              <input
+                id="goal-target"
+                required
+                type="number"
+                min="0.01"
+                step="0.01"
+                placeholder="0,00"
+                value={goalTarget}
+                onChange={(e) => setGoalTarget(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-current" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Acumulado (R$)
+              </label>
+              <input
+                id="goal-current"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0,00"
+                value={goalCurrent}
+                onChange={(e) => setGoalCurrent(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-monthly" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Aporte mensal (R$)
+              </label>
+              <input
+                id="goal-monthly"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0,00"
+                value={goalMonthly}
+                onChange={(e) => setGoalMonthly(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+              />
+            </div>
+            <div>
+              <label htmlFor="goal-deadline" className="block text-[11px] font-medium text-ink-secondary mb-1">
+                Prazo
+              </label>
+              <input
+                id="goal-deadline"
+                required
+                type="date"
+                value={goalDeadline}
+                onChange={(e) => setGoalDeadline(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+              />
+            </div>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
             >
               Criar meta
             </button>
@@ -659,18 +1306,19 @@ export const PlanningView: React.FC = () => {
               return (
                 <div
                   key={goal.id}
-                  className="rounded-2xl bg-white border border-[#EAEAE6] p-6 flex flex-col justify-between space-y-5"
+                  className="group rounded-2xl bg-surface border border-hairline p-6 flex flex-col justify-between space-y-5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-semibold text-[#18181B]">{goal.name}</h3>
-                      <p className="text-xs text-[#94949C] mt-0.5">
+                      <h3 className="text-sm font-semibold text-ink-primary">{goal.name}</h3>
+                      <p className="text-xs text-ink-muted mt-0.5">
                         Prazo: {formatDateBR(goal.deadline)}
                       </p>
                     </div>
                     <button
                       onClick={() => deleteGoal(goal.id)}
-                      className="text-[#94949C] hover:text-[#B4433B] cursor-pointer"
+                      title="Excluir meta"
+                      className="p-1.5 rounded-lg text-ink-muted opacity-40 group-hover:opacity-100 hover:text-negative hover:bg-negative-bg transition-all cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -678,24 +1326,25 @@ export const PlanningView: React.FC = () => {
 
                   <div>
                     <div className="flex items-baseline justify-between text-xs mb-2">
-                      <span className="text-base font-semibold text-[#18181B] tabular-nums">
-                        {formatBRL(goal.currentAmount)}
-                      </span>
-                      <span className="text-[#94949C] tabular-nums">
+                      <Money value={goal.currentAmount} size="lg" className="text-ink-primary" />
+                      <span className="text-ink-muted tabular-nums">
                         de {formatBRL(goal.targetAmount)}
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#EFEFEA] overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#2B5F8A] transition-all"
+                        className="h-full rounded-full bg-projection transition-all"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-[#63636B] mt-2">
-                      <span>{formatPercent(pct, 1)} concluído</span>
+                    <div className="flex items-center justify-between text-[11px] text-ink-secondary mt-2">
+                      <span className="inline-flex items-center gap-1">
+                        {formatPercent(pct, 1)} concluído
+                        <InfoTooltip metricKey="goalProgress" />
+                      </span>
                       <span>
                         {remaining === 0 ? (
-                          <span className="text-[#1F6E52] inline-flex items-center gap-1">
+                          <span className="text-positive inline-flex items-center gap-1">
                             <CheckCircle2 className="h-3 w-3" /> Concluída
                           </span>
                         ) : monthsLeft ? (
@@ -720,7 +1369,7 @@ export const PlanningView: React.FC = () => {
                       className="flex items-center gap-2"
                     >
                       <div className="relative flex-1">
-                        <span className="text-[11px] text-[#94949C] absolute left-2.5 top-1/2 -translate-y-1/2">
+                        <span className="text-[11px] text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2">
                           R$
                         </span>
                         <input
@@ -733,19 +1382,19 @@ export const PlanningView: React.FC = () => {
                           onKeyDown={(e) => {
                             if (e.key === 'Escape') setEditingGoalId(null);
                           }}
-                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#F8F8F6] border border-[#2B5F8A] text-xs text-[#18181B] tabular-nums outline-none"
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-canvas border border-projection focus:bg-surface text-xs text-ink-primary tabular-nums outline-none transition-colors"
                         />
                       </div>
                       <button
                         type="submit"
-                        className="px-3 py-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white text-xs font-medium cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
                       >
                         Salvar
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingGoalId(null)}
-                        className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#F2F2EE] cursor-pointer"
+                        className="p-1.5 rounded-lg text-ink-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -756,7 +1405,7 @@ export const PlanningView: React.FC = () => {
                         setEditingGoalId(goal.id);
                         setEditingGoalVal(String(goal.currentAmount));
                       }}
-                      className="w-full py-2 rounded-lg bg-[#F8F8F6] hover:bg-[#EFEFEA] border border-[#EAEAE6] text-xs font-medium text-[#18181B] transition-colors cursor-pointer"
+                      className="w-full py-2 rounded-lg bg-surface hover:bg-surface-subtle border border-hairline text-xs font-medium text-ink-primary transition-colors cursor-pointer"
                     >
                       Atualizar progresso
                     </button>

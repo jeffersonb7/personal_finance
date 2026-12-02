@@ -1,4 +1,4 @@
-export type AccountType = 'checking' | 'savings' | 'investment' | 'cash' | 'debt';
+export type AccountType = 'checking' | 'savings' | 'investment' | 'cash' | 'debt' | 'benefit';
 
 export interface Account {
   id: string;
@@ -17,10 +17,32 @@ export interface CreditCard {
   institution: string;
   brand: 'Visa' | 'Mastercard' | 'Elo' | 'Amex';
   limit: number;
-  closingDay: number; // 1-28
-  dueDay: number; // 1-28
+  closingDay: number; // 1-31
+  dueDay: number; // 1-31
   color: string;
   defaultAccountId: string; // account that pays the bill
+}
+
+export type CardBillStatus = 'open' | 'closed' | 'overdue' | 'partial' | 'paid' | 'future';
+
+export interface CardBillLifecycle {
+  billingMonth: string;
+  closingDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  total: number;
+  paid: number;
+  remaining: number;
+  status: CardBillStatus;
+}
+
+export interface CreditCardBillPayment {
+  id: string;
+  creditCardId: string;
+  accountId: string;
+  billingMonth: string; // YYYY-MM
+  amount: number;
+  paidOn: string; // YYYY-MM-DD
+  notes?: string;
 }
 
 export type CategoryBucket = 'essential' | 'lifestyle' | 'savings' | 'income';
@@ -53,11 +75,20 @@ export interface Transaction {
   installmentGroupId?: string;
   installmentNumber?: number;
   totalInstallments?: number;
+  recurringRuleId?: string;
   notes?: string;
   tags?: string[];
 }
 
 export type RecurrenceFrequency = 'weekly' | 'biweekly' | 'monthly' | 'yearly';
+
+export interface RecurringRuleAmountChange {
+  id: string;
+  recurringRuleId: string;
+  amount: number;
+  effectiveFrom: string; // YYYY-MM-DD
+  note?: string;
+}
 
 export interface RecurringRule {
   id: string;
@@ -68,11 +99,12 @@ export interface RecurringRule {
   accountId?: string;
   creditCardId?: string;
   frequency: RecurrenceFrequency;
-  dayOfMonth: number; // 1-28
+  dayOfMonth: number; // 1-31
   startDate: string; // YYYY-MM-DD
   endDate?: string; // optional YYYY-MM-DD
   active: boolean;
   isFixed: boolean; // deterministic vs variable commitment
+  amountChanges?: RecurringRuleAmountChange[];
 }
 
 export interface FinancialGoal {
@@ -132,9 +164,81 @@ export interface MonthlyProjectionPoint {
   cardBillTotal: number;
 }
 
+export type PurchasePaymentMethod = 'account' | 'credit_card';
+
+export interface PurchaseSimulationInput {
+  description: string;
+  amount: number;
+  purchaseDate: string; // YYYY-MM-DD
+  paymentMethod: PurchasePaymentMethod;
+  accountId?: string;
+  creditCardId?: string;
+  installments: number;
+  months: number;
+}
+
+export interface PurchaseInstallmentImpact {
+  installmentNumber: number;
+  totalInstallments: number;
+  billingMonth: string; // YYYY-MM
+  label: string; // MMM/YY
+  amount: number;
+  baselineInvoice: number;
+  simulatedInvoice: number;
+}
+
+export interface PurchaseCreditCardImpact {
+  creditCardId: string;
+  creditCardName: string;
+  closingDay: number;
+  dueDay: number;
+  limit: number;
+  usedLimitBefore: number;
+  usedLimitAfter: number;
+  availableLimitBefore: number;
+  availableLimitAfter: number;
+  exceedsLimit: boolean;
+  installments: PurchaseInstallmentImpact[];
+}
+
+export interface PurchaseProjectionPoint {
+  month: string; // YYYY-MM
+  label: string; // MMM/YY
+  baselineBalance: number;
+  simulatedBalance: number;
+  delta: number;
+  monthlyPurchaseImpact: number;
+  baselineCardBill: number;
+  simulatedCardBill: number;
+  isNegative: boolean;
+  isBelowSafetyThreshold: boolean;
+}
+
+export interface PurchaseSimulationResult {
+  input: PurchaseSimulationInput;
+  startingLiquidBalance: number;
+  safetyThreshold: number;
+  firstBillingMonth?: string;
+  endingBaselineBalance: number;
+  endingSimulatedBalance: number;
+  finalDelta: number;
+  minBaselineBalance: number;
+  minBaselineMonth: string;
+  minSimulatedBalance: number;
+  minSimulatedMonth: string;
+  goesNegative: boolean;
+  belowSafetyThreshold: boolean;
+  firstNegativeMonth?: string;
+  firstBelowSafetyMonth?: string;
+  status: 'safe' | 'warning' | 'danger';
+  creditCardImpact: PurchaseCreditCardImpact | null;
+  points: PurchaseProjectionPoint[];
+}
+
 export interface FinanceState {
   accounts: Account[];
   creditCards: CreditCard[];
+  cardBillPayments?: CreditCardBillPayment[];
   categories: Category[];
   transactions: Transaction[];
   recurringRules: RecurringRule[];

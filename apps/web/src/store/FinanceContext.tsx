@@ -3,6 +3,7 @@ import {
   Account,
   Category,
   CreditCard,
+  CreditCardBillPayment,
   FinanceState,
   FinancialGoal,
   RecurringRule,
@@ -11,6 +12,7 @@ import {
 } from '../types/finance';
 import { createSeedState } from '../data/seed';
 import { addMonthsToKey, computeBillingMonth, generateId } from '../engine/formatters';
+import { getRecurringRuleAmountForDate } from '../engine/projections';
 import { api, AuthUser } from '../services/api';
 
 const STORAGE_KEY = 'finvista_state_v1';
@@ -29,6 +31,19 @@ interface AddTransactionInput {
   notes?: string;
 }
 
+export interface UpdateTransactionInput {
+  description: string;
+  amount: number;
+  type: Transaction['type'];
+  date: string;
+  categoryId: string;
+  accountId?: string;
+  creditCardId?: string;
+  installments?: number;
+  status: Transaction['status'];
+  notes?: string;
+}
+
 interface FinanceContextValue {
   state: FinanceState;
   authUser: AuthUser | null;
@@ -44,19 +59,45 @@ interface FinanceContextValue {
   saveScenario: (scenario: Omit<ScenarioConfig, 'id'>) => Promise<void>;
   deleteSavedScenario: (id: string) => Promise<void>;
   addTransaction: (input: AddTransactionInput) => void;
+  updateTransaction: (id: string, input: UpdateTransactionInput) => void;
   deleteTransaction: (id: string, deleteInstallmentGroup?: boolean) => void;
   toggleTransactionStatus: (id: string) => void;
   addAccount: (acc: Omit<Account, 'id'>) => void;
-  updateAccountBalance: (id: string, balance: number) => void;
+  updateAccountBalance: (id: string, balance: number, annualYieldRate?: number) => void;
+  updateAccount: (id: string, acc: Partial<Omit<Account, 'id'>>) => void;
   deleteAccount: (id: string) => void;
   addCreditCard: (card: Omit<CreditCard, 'id'>) => void;
+  updateCreditCard: (id: string, card: Partial<Omit<CreditCard, 'id'>>) => void;
   deleteCreditCard: (id: string) => void;
+  payCreditCardBill: (input: {
+    creditCardId: string;
+    accountId: string;
+    billingMonth: string;
+    amount: number;
+    paidOn: string;
+    notes?: string;
+  }) => Promise<void>;
+  deleteCardBillPayment: (paymentId: string) => Promise<void>;
   addCategory: (cat: Omit<Category, 'id'>) => void;
   deleteCategory: (categoryId: string) => void;
   updateCategoryBudget: (categoryId: string, monthlyBudget: number) => void;
   addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => void;
   toggleRecurringRule: (id: string) => void;
   deleteRecurringRule: (id: string) => void;
+  addRecurringRuleAmountChange: (
+    ruleId: string,
+    input: { amount: number; effectiveFrom: string; note?: string }
+  ) => Promise<void>;
+  updateRecurringRuleAmountChange: (
+    ruleId: string,
+    changeId: string,
+    input: { amount?: number; effectiveFrom?: string; note?: string }
+  ) => Promise<void>;
+  deleteRecurringRuleAmountChange: (ruleId: string, changeId: string) => Promise<void>;
+  materializeRecurringRules: (
+    month: string,
+    ruleId?: string
+  ) => Promise<{ created: number; skipped: number }>;
   addGoal: (goal: Omit<FinancialGoal, 'id'>) => void;
   updateGoalProgress: (id: string, currentAmount: number) => void;
   deleteGoal: (id: string) => void;
@@ -87,6 +128,7 @@ function loadInitialState(): FinanceState {
 const EMPTY_STATE: FinanceState = {
   accounts: [],
   creditCards: [],
+  cardBillPayments: [],
   categories: [],
   transactions: [],
   recurringRules: [],
@@ -231,7 +273,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             installmentGroupId: groupId,
             installmentNumber: totalInst > 1 ? i + 1 : undefined,
             totalInstallments: totalInst > 1 ? totalInst : undefined,
-            notes: input.notes,
+            notes: input.notes?.trim() || undefined,
           });
         }
       } else {
@@ -245,7 +287,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           accountId: input.accountId,
           toAccountId: input.toAccountId,
           status: input.status,
-          notes: input.notes,
+          notes: input.notes?.trim() || undefined,
         };
         newTxs.push(tx);
 
@@ -267,6 +309,155 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...prev,
         accounts: updatedAccounts,
         transactions: [...newTxs, ...prev.transactions],
+      };
+    });
+  };
+
+  const updateTransaction = (id: string, input: UpdateTransactionInput) => {
+    const existing = state.transactions.find((t) => t.id === id);
+    const totalInst = Math.max(1, input.installments || 1);
+    const convertToInstallments =
+      Boolean(input.creditCardId) &&
+      input.type === 'expense' &&
+      totalInst >= 2 &&
+      !existing?.installmentGroupId;
+
+    if (convertToInstallments && input.creditCardId) {
+      if (
+        runRemoteMutation(async () => {
+          await api.createTransaction({
+            description: input.description,
+            amount: input.amount,
+            type: 'expense',
+            date: input.date,
+            categoryId: input.categoryId,
+            creditCardId: input.creditCardId,
+            status: input.status,
+            installments: totalInst,
+            notes: input.notes,
+          });
+          await api.deleteTransaction(id, false);
+        })
+      ) {
+        return;
+      }
+
+      setState((prev) => {
+        const oldTx = prev.transactions.find((t) => t.id === id);
+        if (!oldTx) return prev;
+
+        let updatedAccounts = [...prev.accounts];
+        if (oldTx.status === 'cleared' && oldTx.accountId && !oldTx.creditCardId) {
+          updatedAccounts = updatedAccounts.map((acc) => {
+            if (acc.id === oldTx.accountId) {
+              const revertDelta = oldTx.type === 'income' ? -oldTx.amount : oldTx.amount;
+              return { ...acc, balance: Math.round((acc.balance + revertDelta) * 100) / 100 };
+            }
+            return acc;
+          });
+        }
+
+        const card = prev.creditCards.find((c) => c.id === input.creditCardId);
+        const firstBillingMonth = card
+          ? computeBillingMonth(input.date, card.closingDay, card.dueDay)
+          : input.date.slice(0, 7);
+        const perInstallment = Math.round((input.amount / totalInst) * 100) / 100;
+        const groupId = generateId('grp');
+
+        const newTxs: Transaction[] = [];
+        for (let i = 0; i < totalInst; i++) {
+          newTxs.push({
+            id: generateId('tx'),
+            description: input.description,
+            amount: perInstallment,
+            type: 'expense',
+            date: input.date,
+            categoryId: input.categoryId,
+            creditCardId: input.creditCardId,
+            billingMonth: addMonthsToKey(firstBillingMonth, i),
+            status: i === 0 ? input.status : 'pending',
+            installmentGroupId: groupId,
+            installmentNumber: i + 1,
+            totalInstallments: totalInst,
+            notes: input.notes?.trim() || undefined,
+          });
+        }
+
+        return {
+          ...prev,
+          accounts: updatedAccounts,
+          transactions: [...newTxs, ...prev.transactions.filter((t) => t.id !== id)],
+        };
+      });
+      return;
+    }
+
+    let billingMonth: string | null | undefined = null;
+
+    if (input.creditCardId) {
+      if (
+        existing &&
+        existing.creditCardId === input.creditCardId &&
+        existing.date === input.date &&
+        existing.billingMonth
+      ) {
+        billingMonth = existing.billingMonth;
+      } else {
+        const card = state.creditCards.find((c) => c.id === input.creditCardId);
+        billingMonth = card
+          ? computeBillingMonth(input.date, card.closingDay, card.dueDay)
+          : input.date.slice(0, 7);
+      }
+    }
+
+    if (runRemoteMutation(() => api.updateTransaction(id, { ...input, billingMonth }))) return;
+
+    setState((prev) => {
+      const oldTx = prev.transactions.find((t) => t.id === id);
+      if (!oldTx) return prev;
+
+      let updatedAccounts = [...prev.accounts];
+
+      // Revert old balance effect if cleared on bank account
+      if (oldTx.status === 'cleared' && oldTx.accountId && !oldTx.creditCardId) {
+        updatedAccounts = updatedAccounts.map((acc) => {
+          if (acc.id === oldTx.accountId) {
+            const revertDelta = oldTx.type === 'income' ? -oldTx.amount : oldTx.amount;
+            return { ...acc, balance: Math.round((acc.balance + revertDelta) * 100) / 100 };
+          }
+          return acc;
+        });
+      }
+
+      const nextTx: Transaction = {
+        ...oldTx,
+        description: input.description,
+        amount: input.amount,
+        type: input.type,
+        date: input.date,
+        categoryId: input.categoryId,
+        accountId: input.creditCardId ? undefined : input.accountId,
+        creditCardId: input.creditCardId,
+        billingMonth: input.creditCardId ? billingMonth || input.date.slice(0, 7) : undefined,
+        status: input.status,
+        notes: input.notes?.trim() || undefined,
+      };
+
+      // Apply new balance effect if cleared on bank account
+      if (nextTx.status === 'cleared' && nextTx.accountId && !nextTx.creditCardId) {
+        updatedAccounts = updatedAccounts.map((acc) => {
+          if (acc.id === nextTx.accountId) {
+            const applyDelta = nextTx.type === 'income' ? nextTx.amount : -nextTx.amount;
+            return { ...acc, balance: Math.round((acc.balance + applyDelta) * 100) / 100 };
+          }
+          return acc;
+        });
+      }
+
+      return {
+        ...prev,
+        accounts: updatedAccounts,
+        transactions: prev.transactions.map((t) => (t.id === id ? nextTx : t)),
       };
     });
   };
@@ -343,11 +534,45 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   };
 
-  const updateAccountBalance = (id: string, balance: number) => {
-    if (runRemoteMutation(() => api.updateAccountBalance(id, balance))) return;
+  const updateAccountBalance = (id: string, balance: number, annualYieldRate?: number) => {
+    if (runRemoteMutation(() => api.updateAccountBalance(id, balance, annualYieldRate))) return;
     setState((prev) => ({
       ...prev,
-      accounts: prev.accounts.map((a) => (a.id === id ? { ...a, balance } : a)),
+      accounts: prev.accounts.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              balance,
+              annualYieldRate:
+                annualYieldRate !== undefined
+                  ? annualYieldRate > 0
+                    ? annualYieldRate
+                    : undefined
+                  : a.annualYieldRate,
+            }
+          : a
+      ),
+    }));
+  };
+
+  const updateAccount = (id: string, acc: Partial<Omit<Account, 'id'>>) => {
+    if (runRemoteMutation(() => api.updateAccount(id, acc))) return;
+    setState((prev) => ({
+      ...prev,
+      accounts: prev.accounts.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              ...acc,
+              annualYieldRate:
+                acc.annualYieldRate !== undefined
+                  ? acc.annualYieldRate > 0
+                    ? acc.annualYieldRate
+                    : undefined
+                  : a.annualYieldRate,
+            }
+          : a
+      ),
     }));
   };
 
@@ -367,12 +592,141 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   };
 
+  const updateCreditCard = (id: string, card: Partial<Omit<CreditCard, 'id'>>) => {
+    if (runRemoteMutation(() => api.updateCreditCard(id, card))) return;
+    setState((prev) => {
+      const oldCard = prev.creditCards.find((c) => c.id === id);
+      const updatedCards = prev.creditCards.map((c) => (c.id === id ? { ...c, ...card } : c));
+      const newCard = updatedCards.find((c) => c.id === id);
+
+      const cycleChanged =
+        oldCard &&
+        newCard &&
+        (oldCard.closingDay !== newCard.closingDay || oldCard.dueDay !== newCard.dueDay);
+
+      const updatedTransactions =
+        cycleChanged && newCard
+          ? prev.transactions.map((tx) => {
+              if (tx.creditCardId !== id) return tx;
+              const firstMonth = computeBillingMonth(tx.date, newCard.closingDay, newCard.dueDay);
+              const offset = Math.max(0, (tx.installmentNumber || 1) - 1);
+              return { ...tx, billingMonth: addMonthsToKey(firstMonth, offset) };
+            })
+          : prev.transactions;
+
+      return {
+        ...prev,
+        creditCards: updatedCards,
+        transactions: updatedTransactions,
+      };
+    });
+  };
+
   const deleteCreditCard = (id: string) => {
     if (runRemoteMutation(() => api.archiveCreditCard(id))) return;
     setState((prev) => ({
       ...prev,
       creditCards: prev.creditCards.filter((c) => c.id !== id),
     }));
+  };
+
+  const payCreditCardBill = async (input: {
+    creditCardId: string;
+    accountId: string;
+    billingMonth: string;
+    amount: number;
+    paidOn: string;
+    notes?: string;
+  }) => {
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        await api.payCreditCardBill(input);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Erro ao registrar pagamento da fatura');
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    const payment: CreditCardBillPayment = {
+      id: generateId('cbp'),
+      creditCardId: input.creditCardId,
+      accountId: input.accountId,
+      billingMonth: input.billingMonth,
+      amount: Math.round(input.amount * 100) / 100,
+      paidOn: input.paidOn,
+      notes: input.notes?.trim() || undefined,
+    };
+
+    setState((prev) => {
+      const nextPayments = [payment, ...(prev.cardBillPayments || [])];
+      const billTotal = prev.transactions
+        .filter(
+          (t) =>
+            t.creditCardId === input.creditCardId &&
+            t.type === 'expense' &&
+            t.billingMonth === input.billingMonth
+        )
+        .reduce((sum, t) => sum + t.amount, 0);
+      const billPaid = nextPayments
+        .filter(
+          (p) =>
+            p.creditCardId === input.creditCardId && p.billingMonth === input.billingMonth
+        )
+        .reduce((sum, p) => sum + p.amount, 0);
+      const isFullyPaid = billTotal > 0 && billPaid >= billTotal - 0.005;
+
+      return {
+        ...prev,
+        accounts: prev.accounts.map((acc) =>
+          acc.id === input.accountId
+            ? { ...acc, balance: Math.round((acc.balance - payment.amount) * 100) / 100 }
+            : acc
+        ),
+        transactions: isFullyPaid
+          ? prev.transactions.map((t) =>
+              t.creditCardId === input.creditCardId &&
+              t.billingMonth === input.billingMonth &&
+              t.status === 'pending'
+                ? { ...t, status: 'cleared' }
+                : t
+            )
+          : prev.transactions,
+        cardBillPayments: nextPayments,
+      };
+    });
+  };
+
+  const deleteCardBillPayment = async (paymentId: string) => {
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        await api.deleteCardBillPayment(paymentId);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Erro ao estornar pagamento da fatura');
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    setState((prev) => {
+      const target = (prev.cardBillPayments || []).find((p) => p.id === paymentId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        accounts: prev.accounts.map((acc) =>
+          acc.id === target.accountId
+            ? { ...acc, balance: Math.round((acc.balance + target.amount) * 100) / 100 }
+            : acc
+        ),
+        cardBillPayments: (prev.cardBillPayments || []).filter((p) => p.id !== paymentId),
+      };
+    });
   };
 
   const addCategory = (cat: Omit<Category, 'id'>) => {
@@ -427,6 +781,220 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...prev,
       recurringRules: prev.recurringRules.filter((r) => r.id !== id),
     }));
+  };
+
+  const addRecurringRuleAmountChange = async (
+    ruleId: string,
+    input: { amount: number; effectiveFrom: string; note?: string }
+  ) => {
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        await api.createRecurringRuleAmountChange(ruleId, input);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    const rule = state.recurringRules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error('Recorrência não encontrada.');
+    if (input.amount <= 0) throw new Error('Valor deve ser maior que zero.');
+    if (input.effectiveFrom < rule.startDate) {
+      throw new Error(`Vigência não pode ser anterior ao início da recorrência (${rule.startDate}).`);
+    }
+    if (rule.endDate && input.effectiveFrom > rule.endDate) {
+      throw new Error(`Vigência não pode ser posterior ao término da recorrência (${rule.endDate}).`);
+    }
+    if ((rule.amountChanges || []).some((c) => c.effectiveFrom === input.effectiveFrom)) {
+      throw new Error('Já existe uma alteração programada para esta data.');
+    }
+
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) => {
+        if (r.id !== ruleId) return r;
+        const nextChanges = [
+          ...(r.amountChanges || []),
+          {
+            id: generateId('rac'),
+            recurringRuleId: ruleId,
+            amount: input.amount,
+            effectiveFrom: input.effectiveFrom,
+            note: input.note?.trim() || undefined,
+          },
+        ].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+        return { ...r, amountChanges: nextChanges };
+      }),
+    }));
+  };
+
+  const updateRecurringRuleAmountChange = async (
+    ruleId: string,
+    changeId: string,
+    input: { amount?: number; effectiveFrom?: string; note?: string }
+  ) => {
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        await api.updateRecurringRuleAmountChange(ruleId, changeId, input);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    const rule = state.recurringRules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error('Recorrência não encontrada.');
+    if (input.amount !== undefined && input.amount <= 0) {
+      throw new Error('Valor deve ser maior que zero.');
+    }
+    if (input.effectiveFrom !== undefined) {
+      if (input.effectiveFrom < rule.startDate) {
+        throw new Error(`Vigência não pode ser anterior ao início da recorrência (${rule.startDate}).`);
+      }
+      if (rule.endDate && input.effectiveFrom > rule.endDate) {
+        throw new Error(`Vigência não pode ser posterior ao término da recorrência (${rule.endDate}).`);
+      }
+      if (
+        (rule.amountChanges || []).some(
+          (c) => c.id !== changeId && c.effectiveFrom === input.effectiveFrom
+        )
+      ) {
+        throw new Error('Já existe uma alteração programada para esta data.');
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) => {
+        if (r.id !== ruleId) return r;
+        const nextChanges = (r.amountChanges || [])
+          .map((c) =>
+            c.id === changeId
+              ? {
+                  ...c,
+                  amount: input.amount !== undefined ? input.amount : c.amount,
+                  effectiveFrom: input.effectiveFrom !== undefined ? input.effectiveFrom : c.effectiveFrom,
+                  note: input.note !== undefined ? input.note.trim() || undefined : c.note,
+                }
+              : c
+          )
+          .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+        return { ...r, amountChanges: nextChanges };
+      }),
+    }));
+  };
+
+  const deleteRecurringRuleAmountChange = async (ruleId: string, changeId: string) => {
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        await api.deleteRecurringRuleAmountChange(ruleId, changeId);
+        await hydrateFromApi(authUser);
+      } catch (err) {
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) =>
+        r.id === ruleId
+          ? { ...r, amountChanges: (r.amountChanges || []).filter((c) => c.id !== changeId) }
+          : r
+      ),
+    }));
+  };
+
+  const materializeRecurringRules = async (
+    month: string,
+    ruleId?: string
+  ): Promise<{ created: number; skipped: number }> => {
+    if (authUser) {
+      setIsSyncing(true);
+      setApiError(null);
+      try {
+        const res = await api.materializeRecurringRules(month, ruleId, 'cleared');
+        await hydrateFromApi(authUser);
+        return { created: res.data.created, skipped: res.data.skipped };
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Erro ao materializar recorrências');
+        setIsSyncing(false);
+        return { created: 0, skipped: 0 };
+      }
+    }
+
+    // Local/demo mode
+    const [yStr, mStr] = month.split('-');
+    const year = parseInt(yStr, 10);
+    const mon = parseInt(mStr, 10);
+    const daysInMonth = new Date(year, mon, 0).getDate();
+
+    const targetRules = ruleId
+      ? state.recurringRules.filter((r) => r.id === ruleId)
+      : state.recurringRules.filter((r) => r.active);
+
+    let created = 0;
+    let skipped = 0;
+
+    setState((prev) => {
+      let updatedAccounts = [...prev.accounts];
+      const newTxs: Transaction[] = [];
+
+      for (const rule of targetRules) {
+        const alreadyExists = prev.transactions.some((tx) => {
+          const txMonth = tx.creditCardId ? tx.billingMonth || tx.date.slice(0, 7) : tx.date.slice(0, 7);
+          return tx.recurringRuleId === rule.id && txMonth === month;
+        });
+
+        if (alreadyExists) {
+          skipped += 1;
+          continue;
+        }
+
+        const day = String(Math.min(rule.dayOfMonth, daysInMonth)).padStart(2, '0');
+        const occurredOn = `${month}-${day}`;
+        const effectiveAmount = getRecurringRuleAmountForDate(rule, occurredOn);
+        const tx: Transaction = {
+          id: generateId('tx'),
+          description: rule.description,
+          amount: effectiveAmount,
+          type: rule.type,
+          date: occurredOn,
+          categoryId: rule.categoryId,
+          accountId: rule.creditCardId ? undefined : rule.accountId,
+          creditCardId: rule.creditCardId,
+          billingMonth: rule.creditCardId ? month : undefined,
+          status: 'cleared',
+          recurringRuleId: rule.id,
+        };
+        newTxs.push(tx);
+        created += 1;
+
+        if (!rule.creditCardId && rule.accountId) {
+          updatedAccounts = updatedAccounts.map((acc) => {
+            if (acc.id !== rule.accountId) return acc;
+            const delta = rule.type === 'income' ? effectiveAmount : -effectiveAmount;
+            return { ...acc, balance: Math.round((acc.balance + delta) * 100) / 100 };
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        accounts: updatedAccounts,
+        transactions: [...newTxs, ...prev.transactions],
+      };
+    });
+
+    return { created, skipped };
   };
 
   const addGoal = (goal: Omit<FinancialGoal, 'id'>) => {
@@ -544,19 +1112,28 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveScenario,
         deleteSavedScenario,
         addTransaction,
+        updateTransaction,
         deleteTransaction,
         toggleTransactionStatus,
         addAccount,
         updateAccountBalance,
+        updateAccount,
         deleteAccount,
         addCreditCard,
+        updateCreditCard,
         deleteCreditCard,
+        payCreditCardBill,
+        deleteCardBillPayment,
         addCategory,
         deleteCategory,
         updateCategoryBudget,
         addRecurringRule,
         toggleRecurringRule,
         deleteRecurringRule,
+        addRecurringRuleAmountChange,
+        updateRecurringRuleAmountChange,
+        deleteRecurringRuleAmountChange,
+        materializeRecurringRules,
         addGoal,
         updateGoalProgress,
         deleteGoal,

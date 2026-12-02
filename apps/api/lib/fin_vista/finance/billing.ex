@@ -5,12 +5,19 @@ defmodule FinVista.Finance.Billing do
 
   @doc """
   Computes the billing month (`"YYYY-MM"`) for a purchase on `purchase_date`
-  given the card's `closing_day` and `due_day` (1..28).
+  given the card's `closing_day` and `due_day` (1..31).
+  On shorter months, `closing_day` is clamped to the last valid day of the month.
   """
-  def compute_billing_month(%Date{year: year, month: month, day: day}, closing_day, due_day) do
+  def compute_billing_month(
+        %Date{year: year, month: month, day: day} = purchase_date,
+        closing_day,
+        due_day
+      ) do
+    effective_closing_day = min(closing_day, Date.days_in_month(purchase_date))
+
     offset =
       0
-      |> then(fn acc -> if day >= closing_day, do: acc + 1, else: acc end)
+      |> then(fn acc -> if day >= effective_closing_day, do: acc + 1, else: acc end)
       |> then(fn acc -> if due_day < closing_day, do: acc + 1, else: acc end)
 
     add_months(format_month(year, month), offset)

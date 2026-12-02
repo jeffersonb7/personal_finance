@@ -11,7 +11,15 @@ defmodule FinVista.Finance do
   import Ecto.Query
   alias Ecto.Multi
   alias FinVista.Repo
-  alias FinVista.Finance.{Account, Billing, Category, CreditCard, InstallmentGroup, Transaction}
+  alias FinVista.Finance.{
+    Account,
+    Billing,
+    Category,
+    CreditCard,
+    CreditCardBillPayment,
+    InstallmentGroup,
+    Transaction
+  }
 
   # ============================================================================
   # CATEGORIES (helper for user scoping)
@@ -158,13 +166,50 @@ defmodule FinVista.Finance do
 
     with %CreditCard{} = card <- get_credit_card(user_id, card_id),
          :ok <- verify_account_ownership(user_id, params["default_payment_account_id"]) do
-      card
-      |> CreditCard.changeset(params)
-      |> Repo.update()
+      changeset = CreditCard.changeset(card, params)
+
+      Multi.new()
+      |> Multi.update(:credit_card, changeset)
+      |> Multi.run(:recalculate_billing_months, fn repo, %{credit_card: updated_card} ->
+        if updated_card.closing_day != card.closing_day or updated_card.due_day != card.due_day do
+          recalculate_card_billing_months(repo, user_id, updated_card)
+        else
+          {:ok, 0}
+        end
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{credit_card: updated_card}} -> {:ok, updated_card}
+        {:error, :credit_card, cs, _} -> {:error, cs}
+        {:error, _step, reason, _} -> {:error, reason}
+      end
     else
       nil -> {:error, :not_found}
       error -> error
     end
+  end
+
+  def recalculate_card_billing_months(repo \\ Repo, user_id, %CreditCard{} = card) do
+    txs =
+      repo.all(
+        from t in Transaction,
+          where: t.user_id == ^user_id and t.credit_card_id == ^card.id
+      )
+
+    Enum.each(txs, fn tx ->
+      first_month = Billing.compute_billing_month(tx.occurred_on, card.closing_day, card.due_day)
+      offset = max(0, (tx.installment_number || 1) - 1)
+      new_bm = Billing.add_months(first_month, offset)
+
+      if tx.billing_month != new_bm do
+        repo.update_all(
+          from(t in Transaction, where: t.id == ^tx.id),
+          set: [billing_month: new_bm]
+        )
+      end
+    end)
+
+    {:ok, length(txs)}
   end
 
   def archive_credit_card(user_id, card_id) do
@@ -174,7 +219,7 @@ defmodule FinVista.Finance do
   end
 
   defp attach_card_summary(%CreditCard{} = card, ref_month) do
-    used_limit_cents =
+    raw_used_limit_cents =
       Repo.one(
         from t in Transaction,
           where:
@@ -185,6 +230,19 @@ defmodule FinVista.Finance do
           select: coalesce(sum(t.amount_cents), 0)
       )
       |> to_int()
+
+    paid_current_and_future_cents =
+      Repo.one(
+        from p in CreditCardBillPayment,
+          where:
+            p.user_id == ^card.user_id and
+              p.credit_card_id == ^card.id and
+              p.billing_month >= ^ref_month,
+          select: coalesce(sum(p.amount_cents), 0)
+      )
+      |> to_int()
+
+    used_limit_cents = max(0, raw_used_limit_cents - paid_current_and_future_cents)
 
     next_4 = Billing.next_months(ref_month, 4)
 
@@ -201,18 +259,219 @@ defmodule FinVista.Finance do
       )
       |> Map.new(fn {m, sum} -> {m, to_int(sum)} end)
 
+    payments_by_month =
+      Repo.all(
+        from p in CreditCardBillPayment,
+          where:
+            p.user_id == ^card.user_id and
+              p.credit_card_id == ^card.id and
+              p.billing_month in ^next_4,
+          group_by: p.billing_month,
+          select: {p.billing_month, coalesce(sum(p.amount_cents), 0)}
+      )
+      |> Map.new(fn {m, sum} -> {m, to_int(sum)} end)
+
     upcoming_bills =
       Enum.map(next_4, fn month ->
-        %{month: month, amount_cents: Map.get(bills_by_month, month, 0)}
+        amount_cents = Map.get(bills_by_month, month, 0)
+        paid_cents = Map.get(payments_by_month, month, 0)
+        remaining_cents = max(0, amount_cents - paid_cents)
+
+        status =
+          cond do
+            amount_cents > 0 and paid_cents >= amount_cents -> "paid"
+            paid_cents > 0 -> "partial"
+            true -> "open"
+          end
+
+        %{
+          month: month,
+          amount_cents: amount_cents,
+          paid_cents: paid_cents,
+          remaining_cents: remaining_cents,
+          status: status
+        }
       end)
+
+    current_bill_cents = Map.get(bills_by_month, ref_month, 0)
+    current_bill_paid_cents = Map.get(payments_by_month, ref_month, 0)
 
     %{
       card: card,
       used_limit_cents: used_limit_cents,
       available_limit_cents: max(0, card.limit_cents - used_limit_cents),
-      current_bill_cents: Map.get(bills_by_month, ref_month, 0),
+      current_bill_cents: current_bill_cents,
+      current_bill_paid_cents: current_bill_paid_cents,
+      current_bill_remaining_cents: max(0, current_bill_cents - current_bill_paid_cents),
       upcoming_bills: upcoming_bills
     }
+  end
+
+  # ============================================================================
+  # CREDIT CARD BILL PAYMENTS (Atomic Debit & Reversal)
+  # ============================================================================
+
+  def list_card_bill_payments(user_id, filters \\ %{}) do
+    params = stringify_keys(filters)
+
+    base =
+      from p in CreditCardBillPayment,
+        where: p.user_id == ^user_id,
+        order_by: [desc: p.paid_on, desc: p.inserted_at]
+
+    base =
+      case params["credit_card_id"] do
+        id when is_binary(id) and id != "" -> where(base, [p], p.credit_card_id == ^id)
+        _ -> base
+      end
+
+    base =
+      case params["billing_month"] do
+        m when is_binary(m) and byte_size(m) == 7 -> where(base, [p], p.billing_month == ^m)
+        _ -> base
+      end
+
+    Repo.all(base)
+  end
+
+  def get_card_bill_payment(user_id, payment_id) do
+    if valid_uuid?(payment_id) do
+      Repo.one(
+        from p in CreditCardBillPayment,
+          where: p.user_id == ^user_id and p.id == ^payment_id
+      )
+    end
+  end
+
+  def pay_credit_card_bill(user_id, card_id, attrs) do
+    params = stringify_keys(attrs)
+    account_id = params["account_id"]
+
+    with %CreditCard{} = card <- get_credit_card(user_id, card_id),
+         %Account{archived_at: nil} = account <- get_account(user_id, account_id) do
+      if account.type == "debt" do
+        {:error, {:validation, %{account_id: ["não é possível pagar fatura com uma conta de passivo"]}}}
+      else
+        payment_attrs =
+          params
+          |> Map.put("user_id", user_id)
+          |> Map.put("credit_card_id", card.id)
+          |> Map.put("account_id", account.id)
+          |> Map.put_new("paid_on", Date.utc_today())
+
+        changeset = CreditCardBillPayment.changeset(%CreditCardBillPayment{}, payment_attrs)
+
+        if changeset.valid? do
+          billing_month = Ecto.Changeset.get_field(changeset, :billing_month)
+          amount_cents = Ecto.Changeset.get_field(changeset, :amount_cents)
+
+          total_bill_cents =
+            Repo.one(
+              from t in Transaction,
+                where:
+                  t.user_id == ^user_id and
+                    t.credit_card_id == ^card.id and
+                    t.type == "expense" and
+                    t.billing_month == ^billing_month,
+                select: coalesce(sum(t.amount_cents), 0)
+            )
+            |> to_int()
+
+          already_paid_cents =
+            Repo.one(
+              from p in CreditCardBillPayment,
+                where:
+                  p.user_id == ^user_id and
+                    p.credit_card_id == ^card.id and
+                    p.billing_month == ^billing_month,
+                select: coalesce(sum(p.amount_cents), 0)
+            )
+            |> to_int()
+
+          remaining_cents = max(0, total_bill_cents - already_paid_cents)
+
+          cond do
+            total_bill_cents == 0 ->
+              {:error, {:validation, %{billing_month: ["não há lançamentos nesta fatura para pagar"]}}}
+
+            remaining_cents == 0 ->
+              {:error, {:validation, %{billing_month: ["esta fatura já está totalmente paga"]}}}
+
+            amount_cents > remaining_cents ->
+              {:error, {:validation, %{amount_cents: ["valor excede o saldo em aberto da fatura"]}}}
+
+            true ->
+              Multi.new()
+              |> Multi.insert(:payment, changeset)
+              |> Multi.run(:debit_account, fn repo, %{payment: payment} ->
+                {count, _} =
+                  repo.update_all(
+                    from(a in Account,
+                      where: a.id == ^payment.account_id and a.user_id == ^user_id
+                    ),
+                    inc: [balance_cents: -payment.amount_cents]
+                  )
+
+                if count == 1, do: {:ok, :debited}, else: {:error, :account_not_found}
+              end)
+              |> Multi.run(:clear_bill_transactions, fn repo, %{payment: payment} ->
+                if already_paid_cents + payment.amount_cents >= total_bill_cents do
+                  {updated, _} =
+                    repo.update_all(
+                      from(t in Transaction,
+                        where:
+                          t.user_id == ^user_id and
+                            t.credit_card_id == ^card.id and
+                            t.billing_month == ^billing_month and
+                            t.status == "pending"
+                      ),
+                      set: [status: "cleared"]
+                    )
+
+                  {:ok, updated}
+                else
+                  {:ok, 0}
+                end
+              end)
+              |> Repo.transaction()
+              |> case do
+                {:ok, %{payment: payment}} -> {:ok, payment}
+                {:error, :payment, cs, _} -> {:error, cs}
+                {:error, _step, reason, _} -> {:error, reason}
+              end
+          end
+        else
+          {:error, changeset}
+        end
+      end
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  def delete_card_bill_payment(user_id, payment_id) do
+    case get_card_bill_payment(user_id, payment_id) do
+      nil ->
+        {:error, :not_found}
+
+      %CreditCardBillPayment{} = payment ->
+        Multi.new()
+        |> Multi.delete(:payment, payment)
+        |> Multi.run(:refund_account, fn repo, _ ->
+          {count, _} =
+            repo.update_all(
+              from(a in Account, where: a.id == ^payment.account_id and a.user_id == ^user_id),
+              inc: [balance_cents: payment.amount_cents]
+            )
+
+          if count == 1, do: {:ok, :refunded}, else: {:error, :account_not_found}
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, _} -> {:ok, :deleted}
+          {:error, _step, reason, _} -> {:error, reason}
+        end
+    end
   end
 
   # ============================================================================

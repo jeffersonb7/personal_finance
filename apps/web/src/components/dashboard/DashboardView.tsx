@@ -9,22 +9,45 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertCircle, ArrowRight } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  CreditCard as CardIcon,
+  Landmark,
+  Pencil,
+  StickyNote,
+} from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
 import {
   computeFinancialSummary,
   DEFAULT_SCENARIO,
   generateShortTermProjection,
+  getCardBillForMonth,
+  getCardBillLifecycle,
+  getCardBillPaidForMonth,
 } from '../../engine/projections';
-import { formatBRL, formatDateBR, formatPercent, getMonthKey } from '../../engine/formatters';
+import {
+  formatBRL,
+  formatDateBR,
+  formatPercent,
+  formatShortDateBR,
+  getMonthKey,
+} from '../../engine/formatters';
+import { Transaction } from '../../types/finance';
 import { NavTab } from '../layout/Topbar';
+import { InfoTooltip } from '../ui/InfoTooltip';
 import { Money } from '../ui/Money';
 
 interface DashboardViewProps {
   onNavigate: (tab: NavTab) => void;
+  onEditTransaction: (tx: Transaction) => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  onNavigate,
+  onEditTransaction,
+}) => {
   const { state } = useFinance();
 
   const summary = useMemo(() => computeFinancialSummary(state), [state]);
@@ -95,14 +118,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       .slice(0, 7);
   }, [state.transactions]);
 
+  const liquidAccounts = useMemo(() => {
+    return state.accounts.filter((a) => a.type !== 'debt' && a.includeInLiquidity);
+  }, [state.accounts]);
+
+  const currentMonthBills = useMemo(() => {
+    return state.creditCards.map((card) => {
+      const total = getCardBillForMonth(state.transactions, card.id, currentMonth);
+      const paid = getCardBillPaidForMonth(state.cardBillPayments, card.id, currentMonth);
+      const lifecycle = getCardBillLifecycle(card, currentMonth, total, paid);
+      const payments = (state.cardBillPayments || []).filter(
+        (p) => p.creditCardId === card.id && p.billingMonth === currentMonth
+      );
+      const lastPayment = payments[0];
+      const paidFromAccount = lastPayment
+        ? state.accounts.find((a) => a.id === lastPayment.accountId)
+        : undefined;
+
+      return {
+        card,
+        lifecycle,
+        lastPayment,
+        paidFromAccount,
+      };
+    });
+  }, [state.creditCards, state.transactions, state.cardBillPayments, state.accounts, currentMonth]);
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       {/* Subtle Liquidity Alert */}
       {liquidityAlert && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#FBF6EC] border border-[#E9D8B4]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-warning-bg border border-warning-border">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-[#9A671A] shrink-0 mt-0.5" />
-            <p className="text-xs text-[#6B4A14] leading-relaxed">
+            <AlertCircle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
+            <p className="text-xs text-warning leading-relaxed">
               <strong className="font-semibold">Atenção à liquidez em {formatDateBR(minProjectedPoint.date)}:</strong>{' '}
               o saldo projetado pode chegar a{' '}
               <span className="font-semibold tabular-nums">
@@ -113,7 +162,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
           <button
             onClick={() => onNavigate('projections')}
-            className="shrink-0 text-xs font-medium text-[#7C5312] hover:text-[#4E3308] inline-flex items-center gap-1 cursor-pointer"
+            className="shrink-0 text-xs font-medium text-warning hover:opacity-80 inline-flex items-center gap-1 cursor-pointer"
           >
             Simular ajustes <ArrowRight className="h-3.5 w-3.5" />
           </button>
@@ -121,54 +170,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       )}
 
       {/* VERDICT ROW: Single Hero Anchor + Calm Supporting Strip */}
-      <section className="rounded-2xl bg-white border border-[#EAEAE6] p-6 sm:p-7">
+      <section className="rounded-2xl bg-surface border border-hairline p-6 sm:p-7">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           {/* Primary Anchor */}
           <div>
-            <p className="text-xs font-medium text-[#63636B]">Patrimônio líquido</p>
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+              Patrimônio líquido
+              <InfoTooltip metricKey="netWorth" />
+            </p>
             <div className="mt-1.5">
-              <Money value={summary.netWorth} size="hero" className="text-[#18181B]" />
+              <Money value={summary.netWorth} size="hero" className="text-ink-primary" />
             </div>
-            <p className="text-xs text-[#94949C] mt-2">
+            <p className="text-xs text-ink-muted mt-2">
               {formatBRL(summary.investedBalance)} investidos
               {summary.debtBalance > 0 && ` · ${formatBRL(summary.debtBalance)} em passivos`}
             </p>
           </div>
 
           {/* Supporting Inline Metrics */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 sm:divide-x sm:divide-[#EAEAE6] border-t lg:border-t-0 border-[#EFEFEA] pt-5 lg:pt-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 sm:divide-x sm:divide-hairline border-t lg:border-t-0 border-hairline pt-5 lg:pt-0">
             <div className="sm:px-6 first:sm:pl-0">
-              <p className="text-[11px] font-medium text-[#63636B]">Livre para gastar</p>
+              <p className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                Livre para gastar
+                <InfoTooltip metricKey="safeToSpend" />
+              </p>
               <div className="mt-1">
-                <Money value={summary.safeToSpend} size="lg" className="text-[#18181B]" />
+                <Money value={summary.safeToSpend} size="lg" className="text-ink-primary" />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-0.5">
+              <p className="text-[11px] text-ink-muted mt-0.5">
                 Caixa: {formatBRL(summary.liquidBalance, true)}
               </p>
             </div>
 
             <div className="sm:px-6">
-              <p className="text-[11px] font-medium text-[#63636B]">Fluxo do mês</p>
+              <p className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                Fluxo do mês
+                <InfoTooltip metricKey="monthCashFlow" />
+              </p>
               <div className="mt-1">
                 <Money
                   value={summary.monthCashFlow}
                   size="lg"
                   showSign
-                  className={summary.monthCashFlow >= 0 ? 'text-[#1F6E52]' : 'text-[#B4433B]'}
+                  className={summary.monthCashFlow >= 0 ? 'text-positive' : 'text-negative'}
                 />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-0.5">
+              <p className="text-[11px] text-ink-muted mt-0.5">
                 Poupança de {formatPercent(summary.savingsRate, 0)}
               </p>
             </div>
 
             <div className="sm:pl-6">
-              <p className="text-[11px] font-medium text-[#63636B]">Autonomia (Runway)</p>
-              <p className="text-xl font-semibold tracking-tight text-[#18181B] tabular-nums mt-1">
-                {summary.runwayDays}{' '}
-                <span className="text-xs font-normal text-[#94949C]">dias</span>
+              <p className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                Autonomia (Runway)
+                <InfoTooltip metricKey="runwayDays" />
               </p>
-              <p className="text-[11px] text-[#94949C] mt-0.5">
+              <p className="text-xl font-semibold tracking-tight text-ink-primary tabular-nums mt-1">
+                {summary.runwayDays}{' '}
+                <span className="text-xs font-normal text-ink-muted">dias</span>
+              </p>
+              <p className="text-[11px] text-ink-muted mt-0.5">
                 ≈ {(summary.runwayDays / 30).toFixed(1).replace('.', ',')} meses de reserva
               </p>
             </div>
@@ -176,24 +237,168 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         </div>
       </section>
 
+      {/* CURRENT ACCOUNT BALANCES & MONTHLY CARD BILLS */}
+      {(liquidAccounts.length > 0 || currentMonthBills.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Current Balances */}
+          <section className="lg:col-span-7 rounded-2xl bg-surface border border-hairline p-5">
+            <div className="flex items-center justify-between mb-3.5">
+              <div className="flex items-center gap-2">
+                <Landmark className="h-4 w-4 text-ink-secondary" />
+                <h2 className="text-sm font-semibold text-ink-primary">Saldo atual em caixa</h2>
+              </div>
+              <button
+                onClick={() => onNavigate('accounts')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-projection hover:opacity-80 cursor-pointer"
+              >
+                Gerenciar contas <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {liquidAccounts.length === 0 ? (
+              <p className="text-xs text-ink-muted py-2">
+                Nenhuma conta marcada como liquidez imediata.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {liquidAccounts.map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-canvas border border-hairline"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-ink-primary truncate">{acc.name}</p>
+                      <p className="text-[11px] text-ink-muted truncate">{acc.institution}</p>
+                    </div>
+                    <Money
+                      value={acc.balance}
+                      size="sm"
+                      className={acc.balance < 0 ? 'text-negative' : 'text-ink-primary'}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Current Month Credit Card Bills Status */}
+          <section className="lg:col-span-5 rounded-2xl bg-surface border border-hairline p-5">
+            <div className="flex items-center justify-between mb-3.5">
+              <div className="flex items-center gap-2">
+                <CardIcon className="h-4 w-4 text-ink-secondary" />
+                <h2 className="text-sm font-semibold text-ink-primary">Faturas do mês</h2>
+              </div>
+              <button
+                onClick={() => onNavigate('accounts')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-projection hover:opacity-80 cursor-pointer"
+              >
+                Pagar / detalhes <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {currentMonthBills.length === 0 ? (
+              <p className="text-xs text-ink-muted py-2">Nenhum cartão de crédito cadastrado.</p>
+            ) : (
+              <div className="space-y-2">
+                {currentMonthBills.map(({ card, lifecycle, lastPayment, paidFromAccount }) => {
+                  const { total, remaining, status, closingDate, dueDate } = lifecycle;
+                  return (
+                    <div
+                      key={card.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-canvas border border-hairline"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-xs font-medium text-ink-primary truncate">{card.name}</p>
+                          <span
+                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0 ${
+                              status === 'paid'
+                                ? 'bg-positive-bg text-positive'
+                                : status === 'overdue'
+                                  ? 'bg-negative-bg text-negative'
+                                  : status === 'closed' || status === 'partial'
+                                    ? 'bg-warning-bg text-warning'
+                                    : 'bg-projection-bg text-projection'
+                            }`}
+                          >
+                            {status === 'paid'
+                              ? 'Paga'
+                              : status === 'overdue'
+                                ? 'Vencida'
+                                : status === 'closed'
+                                  ? 'Fechada'
+                                  : status === 'partial'
+                                    ? 'Parcial'
+                                    : 'Aberta'}
+                          </span>
+                        </div>
+                        {status === 'paid' && lastPayment ? (
+                          <p className="text-[11px] text-positive inline-flex items-center gap-1 truncate mt-0.5">
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            <span>
+                              Paga em {formatDateBR(lastPayment.paidOn)}
+                              {paidFromAccount ? ` · ${paidFromAccount.name}` : ''}
+                            </span>
+                          </p>
+                        ) : status === 'partial' ? (
+                          <p className="text-[11px] text-warning tabular-nums mt-0.5">
+                            Falta {formatBRL(remaining)} · vence {formatShortDateBR(dueDate)}
+                          </p>
+                        ) : status === 'overdue' ? (
+                          <p className="text-[11px] text-negative mt-0.5">
+                            Venceu em {formatShortDateBR(dueDate)}
+                          </p>
+                        ) : status === 'closed' ? (
+                          <p className="text-[11px] text-warning mt-0.5">
+                            Fechou {formatShortDateBR(closingDate)} · vence {formatShortDateBR(dueDate)}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-ink-muted mt-0.5">
+                            {total > 0
+                              ? `Fecha ${formatShortDateBR(closingDate)} · vence ${formatShortDateBR(dueDate)}`
+                              : 'Sem lançamentos no mês'}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <Money
+                          value={total}
+                          size="sm"
+                          className={
+                            status === 'paid'
+                              ? 'text-positive'
+                              : status === 'overdue'
+                                ? 'text-negative'
+                                : 'text-ink-primary'
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
       {/* ASYMMETRIC WORKSPACE (65% Left / 35% Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN (65% -> 8 cols) */}
         <div className="lg:col-span-8 space-y-6">
           {/* 30-day Cash Flow Projection */}
-          <section className="rounded-2xl bg-white border border-[#EAEAE6] p-6">
+          <section className="rounded-2xl bg-surface border border-hairline p-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
               <div>
-                <h2 className="text-sm font-semibold text-[#18181B]">
+                <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
                   Saldo líquido projetado · próximos 30 dias
+                  <InfoTooltip metricKey="shortTermProjection30d" />
                 </h2>
-                <p className="text-xs text-[#94949C] mt-0.5">
+                <p className="text-xs text-ink-muted mt-0.5">
                   Considera contas fixas, faturas de cartão e média diária variável
                 </p>
               </div>
               <button
                 onClick={() => onNavigate('projections')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#2B5F8A] hover:text-[#1D4363] cursor-pointer self-start"
+                className="inline-flex items-center gap-1 text-xs font-medium text-projection hover:opacity-80 cursor-pointer self-start"
               >
                 Simular cenários <ArrowRight className="h-3.5 w-3.5" />
               </button>
@@ -208,7 +413,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                       <stop offset="100%" stopColor="#2B5F8A" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEA" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EAEAE6" vertical={false} />
                   <XAxis
                     dataKey="label"
                     stroke="#94949C"
@@ -238,7 +443,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   />
                   <ReferenceLine
                     y={state.safetyThreshold}
-                    stroke="#C49A52"
+                    stroke="#9A671A"
                     strokeDasharray="4 4"
                     label={{
                       value: 'Reserva mínima',
@@ -260,47 +465,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </section>
 
           {/* Clean Recent Activity Ledger */}
-          <section className="rounded-2xl bg-white border border-[#EAEAE6] overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#EFEFEA]">
-              <h2 className="text-sm font-semibold text-[#18181B]">Últimos lançamentos</h2>
+          <section className="rounded-2xl bg-surface border border-hairline overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-hairline">
+              <h2 className="text-sm font-semibold text-ink-primary">Últimos lançamentos</h2>
               <button
                 onClick={() => onNavigate('transactions')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#63636B] hover:text-[#18181B] cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
               >
                 Ver extrato completo <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="divide-y divide-[#F2F2EE]">
+            <div className="divide-y divide-hairline">
               {recentTxs.map((tx) => {
                 const cat = state.categories.find((c) => c.id === tx.categoryId);
                 return (
                   <div
                     key={tx.id}
-                    className="flex items-center justify-between px-6 py-3.5 hover:bg-[#FAF9F6] transition-colors"
+                    className="group flex items-center justify-between px-6 py-3.5 hover:bg-surface-hover transition-colors"
                   >
                     <div className="min-w-0 pr-4">
                       <div className="flex items-center gap-2">
-                        <p className="text-sm font-medium text-[#18181B] truncate">
+                        <p className="text-sm font-medium text-ink-primary truncate">
                           {tx.description}
                         </p>
                         {tx.totalInstallments && (
-                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F2F2EE] text-[#63636B] shrink-0">
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-surface-subtle text-ink-secondary shrink-0">
                             {tx.installmentNumber}/{tx.totalInstallments}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-[#94949C] mt-0.5">
+                      <p className="text-xs text-ink-muted mt-0.5">
                         {formatDateBR(tx.date)} · {cat?.name || 'Geral'}
                       </p>
+                      {tx.notes && (
+                        <p
+                          title={tx.notes}
+                          className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted truncate"
+                        >
+                          <StickyNote className="h-3 w-3 shrink-0 text-ink-muted/80" />
+                          <span className="truncate">{tx.notes}</span>
+                        </p>
+                      )}
                     </div>
-                    <div className="shrink-0 text-right">
+                    <div className="shrink-0 flex items-center gap-2 text-right">
                       <Money
                         value={tx.type === 'income' ? tx.amount : -tx.amount}
                         showSign={tx.type === 'income'}
                         size="md"
-                        className={tx.type === 'income' ? 'text-[#1F6E52]' : 'text-[#18181B]'}
+                        className={tx.type === 'income' ? 'text-positive' : 'text-ink-primary'}
                       />
+                      <button
+                        onClick={() => onEditTransaction(tx)}
+                        title="Editar lançamento"
+                        className="p-1.5 rounded-lg text-ink-muted opacity-0 group-hover:opacity-100 hover:text-ink-primary hover:bg-surface-subtle transition-all cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -312,21 +533,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         {/* RIGHT COLUMN (35% -> 4 cols) */}
         <div className="lg:col-span-4 space-y-6">
           {/* Upcoming Scheduled Commitments */}
-          <section className="rounded-2xl bg-white border border-[#EAEAE6] p-5">
+          <section className="rounded-2xl bg-surface border border-hairline p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-[#18181B]">Próximos compromissos</h2>
-              <span className="text-[11px] text-[#94949C]">30 dias</span>
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
+                Próximos compromissos
+                <InfoTooltip metricKey="upcomingCommitments" />
+              </h2>
+              <span className="text-[11px] text-ink-muted">30 dias</span>
             </div>
 
-            <div className="divide-y divide-[#F2F2EE]">
+            <div className="divide-y divide-hairline">
               {upcomingEvents.map((ev, idx) => (
                 <div
                   key={`${ev.date}-${idx}`}
                   className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <p className="text-xs font-medium text-[#18181B] truncate">{ev.description}</p>
-                    <p className="text-[11px] text-[#94949C] mt-0.5">
+                    <p className="text-xs font-medium text-ink-primary truncate">{ev.description}</p>
+                    <p className="text-[11px] text-ink-muted mt-0.5">
                       {formatDateBR(ev.date)} ·{' '}
                       {ev.source === 'card_bill'
                         ? 'Fatura cartão'
@@ -335,47 +559,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                           : 'Agendado'}
                     </p>
                   </div>
-                  <span
-                    className={`text-xs font-semibold tabular-nums shrink-0 ${
-                      ev.amount >= 0 ? 'text-[#1F6E52]' : 'text-[#18181B]'
+                  <Money
+                    value={ev.amount}
+                    showSign={ev.amount >= 0}
+                    size="sm"
+                    className={`shrink-0 font-semibold ${
+                      ev.amount >= 0 ? 'text-positive' : 'text-ink-primary'
                     }`}
-                  >
-                    {ev.amount >= 0 ? '+' : '−'}
-                    {formatBRL(Math.abs(ev.amount))}
-                  </span>
+                  />
                 </div>
               ))}
             </div>
           </section>
 
-          {/* Minimalist Horizontal Category Bars (replaces loud donut chart) */}
-          <section className="rounded-2xl bg-white border border-[#EAEAE6] p-5">
+          {/* Minimalist Horizontal Category Bars */}
+          <section className="rounded-2xl bg-surface border border-hairline p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-[#18181B]">Despesas do mês</h2>
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
+                Despesas do mês
+                <InfoTooltip metricKey="monthlyExpensesByCategory" />
+              </h2>
               <button
                 onClick={() => onNavigate('planning')}
-                className="text-xs text-[#63636B] hover:text-[#18181B] cursor-pointer"
+                className="text-xs text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
               >
                 Orçamentos
               </button>
             </div>
 
             {categoryBreakdown.items.length === 0 ? (
-              <p className="text-xs text-[#94949C] py-6 text-center">Sem despesas no mês atual</p>
+              <p className="text-xs text-ink-muted py-6 text-center">Sem despesas no mês atual</p>
             ) : (
               <div className="space-y-4">
                 {categoryBreakdown.items.slice(0, 6).map((cat) => (
                   <div key={cat.id} className="space-y-1.5">
-                    <div className="flex items-baseline justify-between text-xs">
-                      <span className="text-[#3F3F46] font-medium truncate pr-2">{cat.name}</span>
-                      <span className="tabular-nums text-[#18181B] font-semibold shrink-0">
-                        {formatBRL(cat.value)}
-                        <span className="text-[10px] font-normal text-[#94949C] ml-1.5">
+                    <div className="flex items-baseline justify-between text-xs gap-2">
+                      <span className="text-ink-secondary font-medium truncate">{cat.name}</span>
+                      <span className="inline-flex items-baseline shrink-0">
+                        <Money value={cat.value} size="sm" className="text-ink-primary font-semibold" />
+                        <span className="text-[10px] font-normal text-ink-muted ml-1.5 tabular-nums">
                           {Math.round(cat.share)}%
                         </span>
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#F2F2EE] overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
                       <div
                         className="h-full rounded-full transition-all"
                         style={{

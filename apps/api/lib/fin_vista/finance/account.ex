@@ -1,7 +1,7 @@
 defmodule FinVista.Finance.Account do
   use FinVista.Schema
 
-  @account_types ~w(checking savings investment cash debt)
+  @account_types ~w(checking savings investment cash debt benefit)
 
   schema "accounts" do
     field :name, :string

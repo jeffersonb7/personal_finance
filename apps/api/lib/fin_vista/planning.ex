@@ -9,7 +9,15 @@ defmodule FinVista.Planning do
   import Ecto.Query
   alias FinVista.Repo
   alias FinVista.Finance
-  alias FinVista.Finance.{Billing, Category, RecurringRule, Transaction}
+
+  alias FinVista.Finance.{
+    Billing,
+    Category,
+    RecurringRule,
+    RecurringRuleAmountChange,
+    Transaction
+  }
+
   alias FinVista.Planning.FinancialGoal
 
   # ============================================================================
@@ -62,19 +70,21 @@ defmodule FinVista.Planning do
 
     categories =
       Repo.all(
-        from c in Category,
+        from(c in Category,
           where: c.user_id == ^user_id,
           order_by: [asc: c.name]
+        )
       )
 
     month_txs =
       Repo.all(
-        from t in Transaction,
+        from(t in Transaction,
           where:
             t.user_id == ^user_id and
               (t.billing_month == ^month_key or
                  (is_nil(t.credit_card_id) and t.occurred_on >= ^start_date and
                     t.occurred_on <= ^end_date))
+        )
       )
 
     month_income_cents =
@@ -133,50 +143,68 @@ defmodule FinVista.Planning do
 
     surplus_savings_cents = max(0, month_income_cents - essential_cents - lifestyle_cents)
     savings_cents = max(explicit_savings_cents, surplus_savings_cents)
-    denom = max(1, month_income_cents)
+
+    pct_of = fn cents ->
+      if month_income_cents > 0, do: Float.round(cents / month_income_cents * 100, 1), else: 0.0
+    end
 
     %{
       month: month_key,
       month_income_cents: month_income_cents,
       rule_50_30_20: %{
         essential_cents: essential_cents,
-        essential_percent: Float.round(essential_cents / denom * 100, 1),
+        essential_percent: pct_of.(essential_cents),
         lifestyle_cents: lifestyle_cents,
-        lifestyle_percent: Float.round(lifestyle_cents / denom * 100, 1),
+        lifestyle_percent: pct_of.(lifestyle_cents),
         savings_cents: savings_cents,
-        savings_percent: Float.round(savings_cents / denom * 100, 1)
+        savings_percent: pct_of.(savings_cents)
       },
       categories: category_items
     }
   end
 
   # ============================================================================
-  # RECURRING RULES (FV-011)
+  # RECURRING RULES (FV-011 / FV-020)
   # ============================================================================
 
   def list_recurring_rules(user_id) do
     Repo.all(
-      from r in RecurringRule,
+      from(r in RecurringRule,
         where: r.user_id == ^user_id,
-        order_by: [asc: r.day_of_month, asc: r.description]
+        order_by: [asc: r.day_of_month, asc: r.description],
+        preload: [amount_changes: ^ordered_amount_changes_query()]
+      )
     )
   end
 
   def get_recurring_rule(user_id, id) do
     if valid_uuid?(id) do
-      Repo.one(from r in RecurringRule, where: r.user_id == ^user_id and r.id == ^id)
+      Repo.one(
+        from(r in RecurringRule,
+          where: r.user_id == ^user_id and r.id == ^id,
+          preload: [amount_changes: ^ordered_amount_changes_query()]
+        )
+      )
     end
   end
 
   def create_recurring_rule(user_id, attrs) do
     params = stringify_keys(attrs)
 
-    with :ok <- verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
-         :ok <- verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
-         :ok <- verify_fk(Finance.get_credit_card(user_id, params["credit_card_id"]), params["credit_card_id"]) do
-      %RecurringRule{}
-      |> RecurringRule.changeset(Map.put(params, "user_id", user_id))
-      |> Repo.insert()
+    with :ok <-
+           verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
+         :ok <-
+           verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
+         :ok <-
+           verify_fk(
+             Finance.get_credit_card(user_id, params["credit_card_id"]),
+             params["credit_card_id"]
+           ),
+         {:ok, rule} <-
+           %RecurringRule{}
+           |> RecurringRule.changeset(Map.put(params, "user_id", user_id))
+           |> Repo.insert() do
+      {:ok, Repo.preload(rule, amount_changes: ordered_amount_changes_query())}
     end
   end
 
@@ -184,12 +212,20 @@ defmodule FinVista.Planning do
     params = Map.delete(stringify_keys(attrs), "user_id")
 
     with %RecurringRule{} = rule <- get_recurring_rule(user_id, id),
-         :ok <- verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
-         :ok <- verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
-         :ok <- verify_fk(Finance.get_credit_card(user_id, params["credit_card_id"]), params["credit_card_id"]) do
-      rule
-      |> RecurringRule.changeset(params)
-      |> Repo.update()
+         :ok <-
+           verify_fk(Finance.get_category(user_id, params["category_id"]), params["category_id"]),
+         :ok <-
+           verify_fk(Finance.get_account(user_id, params["account_id"]), params["account_id"]),
+         :ok <-
+           verify_fk(
+             Finance.get_credit_card(user_id, params["credit_card_id"]),
+             params["credit_card_id"]
+           ),
+         {:ok, updated} <-
+           rule
+           |> RecurringRule.changeset(params)
+           |> Repo.update() do
+      {:ok, Repo.preload(updated, amount_changes: ordered_amount_changes_query())}
     else
       nil -> {:error, :not_found}
       error -> error
@@ -204,28 +240,186 @@ defmodule FinVista.Planning do
   end
 
   # ============================================================================
+  # RECURRING RULE AMOUNT CHANGES (FV-020)
+  # ============================================================================
+
+  def list_recurring_rule_amount_changes(user_id, rule_id) do
+    case get_recurring_rule(user_id, rule_id) do
+      nil -> {:error, :not_found}
+      %RecurringRule{amount_changes: changes} -> {:ok, changes}
+    end
+  end
+
+  def get_recurring_rule_amount_change(user_id, rule_id, change_id) do
+    if valid_uuid?(rule_id) and valid_uuid?(change_id) do
+      Repo.one(
+        from(c in RecurringRuleAmountChange,
+          where:
+            c.user_id == ^user_id and
+              c.recurring_rule_id == ^rule_id and
+              c.id == ^change_id
+        )
+      )
+    end
+  end
+
+  def create_recurring_rule_amount_change(user_id, rule_id, attrs) do
+    params =
+      attrs
+      |> stringify_keys()
+      |> normalize_effective_from()
+      |> Map.put("user_id", user_id)
+      |> Map.put("recurring_rule_id", rule_id)
+
+    case get_recurring_rule(user_id, rule_id) do
+      nil ->
+        {:error, :not_found}
+
+      %RecurringRule{} = rule ->
+        %RecurringRuleAmountChange{}
+        |> RecurringRuleAmountChange.changeset(params, rule)
+        |> Repo.insert()
+    end
+  end
+
+  def update_recurring_rule_amount_change(user_id, rule_id, change_id, attrs) do
+    params =
+      attrs
+      |> stringify_keys()
+      |> Map.drop(["user_id", "recurring_rule_id"])
+      |> normalize_effective_from()
+
+    with %RecurringRule{} = rule <- get_recurring_rule(user_id, rule_id),
+         %RecurringRuleAmountChange{} = change <-
+           get_recurring_rule_amount_change(user_id, rule_id, change_id) do
+      change
+      |> RecurringRuleAmountChange.changeset(params, rule)
+      |> Repo.update()
+    else
+      nil -> {:error, :not_found}
+    end
+  end
+
+  def delete_recurring_rule_amount_change(user_id, rule_id, change_id) do
+    case get_recurring_rule_amount_change(user_id, rule_id, change_id) do
+      nil -> {:error, :not_found}
+      %RecurringRuleAmountChange{} = change -> Repo.delete(change)
+    end
+  end
+
+  def materialize_recurring_rules(user_id, attrs \\ %{}) do
+    params = stringify_keys(attrs)
+    month_key = params["month"] || Billing.current_month_key()
+    status = if params["status"] in ~w(cleared pending), do: params["status"], else: "cleared"
+    rule_id = params["rule_id"]
+
+    with {:ok, start_date} <- Date.from_iso8601("#{month_key}-01") do
+      end_date = Date.end_of_month(start_date)
+
+      rules =
+        case rule_id do
+          nil ->
+            Repo.all(
+              from(r in RecurringRule,
+                where: r.user_id == ^user_id and r.active == true,
+                order_by: [asc: r.day_of_month, asc: r.description],
+                preload: [amount_changes: ^ordered_amount_changes_query()]
+              )
+            )
+
+          id ->
+            case get_recurring_rule(user_id, id) do
+              nil -> :not_found
+              %RecurringRule{} = r -> [r]
+            end
+        end
+
+      if rules == :not_found do
+        {:error, :not_found}
+      else
+        existing_rule_ids =
+          Repo.all(
+            from(t in Transaction,
+              where:
+                t.user_id == ^user_id and
+                  not is_nil(t.recurring_rule_id) and
+                  (t.billing_month == ^month_key or
+                     (t.occurred_on >= ^start_date and t.occurred_on <= ^end_date)),
+              select: t.recurring_rule_id
+            )
+          )
+          |> MapSet.new()
+
+        {created, skipped} =
+          Enum.reduce(rules, {[], 0}, fn rule, {acc_created, acc_skipped} ->
+            if MapSet.member?(existing_rule_ids, rule.id) do
+              {acc_created, acc_skipped + 1}
+            else
+              day = min(rule.day_of_month, end_date.day)
+              occurred_on = Date.new!(start_date.year, start_date.month, day)
+              effective_amount = RecurringRule.effective_amount_cents(rule, occurred_on)
+
+              tx_params = %{
+                "description" => rule.description,
+                "amount_cents" => effective_amount,
+                "type" => rule.type,
+                "status" => status,
+                "occurred_on" => Date.to_iso8601(occurred_on),
+                "category_id" => rule.category_id,
+                "account_id" => rule.account_id,
+                "credit_card_id" => rule.credit_card_id,
+                "billing_month" => if(rule.credit_card_id, do: month_key, else: nil),
+                "recurring_rule_id" => rule.id
+              }
+
+              case Finance.create_transaction(user_id, tx_params) do
+                {:ok, tx} -> {[tx | acc_created], acc_skipped}
+                {:error, _} -> {acc_created, acc_skipped + 1}
+              end
+            end
+          end)
+
+        {:ok,
+         %{
+           month: month_key,
+           created: length(created),
+           skipped: skipped,
+           transactions: Enum.reverse(created)
+         }}
+      end
+    else
+      _ -> {:error, :invalid_month}
+    end
+  end
+
+  # ============================================================================
   # FINANCIAL GOALS (FV-012)
   # ============================================================================
 
   def list_goals(user_id) do
     Repo.all(
-      from g in FinancialGoal,
+      from(g in FinancialGoal,
         where: g.user_id == ^user_id,
         order_by: [asc: g.deadline]
+      )
     )
     |> Enum.map(&enrich_goal/1)
   end
 
   def get_goal(user_id, id) do
     if valid_uuid?(id) do
-      Repo.one(from g in FinancialGoal, where: g.user_id == ^user_id and g.id == ^id)
+      Repo.one(from(g in FinancialGoal, where: g.user_id == ^user_id and g.id == ^id))
     end
   end
 
   def create_goal(user_id, attrs) do
     params = stringify_keys(attrs)
 
-    with :ok <- verify_fk(Finance.get_account(user_id, params["linked_account_id"]), params["linked_account_id"]) do
+    with :ok <-
+           verify_fk(
+             Finance.get_account(user_id, params["linked_account_id"]),
+             params["linked_account_id"]
+           ) do
       %FinancialGoal{}
       |> FinancialGoal.changeset(Map.put(params, "user_id", user_id))
       |> Repo.insert()
@@ -240,7 +434,11 @@ defmodule FinVista.Planning do
     params = Map.delete(stringify_keys(attrs), "user_id")
 
     with %FinancialGoal{} = goal <- get_goal(user_id, id),
-         :ok <- verify_fk(Finance.get_account(user_id, params["linked_account_id"]), params["linked_account_id"]) do
+         :ok <-
+           verify_fk(
+             Finance.get_account(user_id, params["linked_account_id"]),
+             params["linked_account_id"]
+           ) do
       goal
       |> FinancialGoal.changeset(params)
       |> Repo.update()
@@ -285,6 +483,25 @@ defmodule FinVista.Planning do
       estimated_months_remaining: estimated_months
     }
   end
+
+  defp ordered_amount_changes_query do
+    from(c in RecurringRuleAmountChange, order_by: [asc: c.effective_from])
+  end
+
+  defp normalize_effective_from(%{"effective_from" => val} = params) when is_binary(val) do
+    trimmed = String.trim(val)
+
+    normalized =
+      if Regex.match?(~r/^\d{4}-\d{2}$/, trimmed) do
+        "#{trimmed}-01"
+      else
+        trimmed
+      end
+
+    Map.put(params, "effective_from", normalized)
+  end
+
+  defp normalize_effective_from(params), do: params
 
   defp verify_fk(_found, nil), do: :ok
   defp verify_fk(_found, ""), do: :ok

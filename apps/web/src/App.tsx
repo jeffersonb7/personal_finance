@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { FinanceProvider, useFinance } from './store/FinanceContext';
+import { Transaction } from './types/finance';
 import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
 import { AuthScreen } from './components/layout/AuthScreen';
@@ -22,7 +23,7 @@ const PlanningView = lazy(() =>
 );
 
 const TabFallback: React.FC = () => (
-  <div className="py-16 text-center text-xs text-[#94949C]">Carregando...</div>
+  <div className="py-16 text-center text-xs text-ink-muted">Carregando...</div>
 );
 
 const AppShell: React.FC = () => {
@@ -30,12 +31,29 @@ const AppShell: React.FC = () => {
     useFinance();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+
+  const openNewTransaction = () => {
+    setEditingTransaction(null);
+    setQuickAddOpen(true);
+  };
+
+  const openEditTransaction = (tx: Transaction) => {
+    setEditingTransaction(tx);
+    setQuickAddOpen(true);
+  };
+
+  const closeTransactionModal = () => {
+    setQuickAddOpen(false);
+    setEditingTransaction(null);
+  };
 
   useEffect(() => {
     if (!authUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setEditingTransaction(null);
         setQuickAddOpen((v) => !v);
       }
     };
@@ -45,7 +63,7 @@ const AppShell: React.FC = () => {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#F8F8F6] flex items-center justify-center text-xs text-[#94949C]">
+      <div className="min-h-screen bg-canvas flex items-center justify-center text-xs text-ink-muted">
         Verificando sessão...
       </div>
     );
@@ -67,11 +85,11 @@ const AppShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F8F6] text-[#18181B] flex flex-col">
+    <div className="min-h-screen bg-canvas text-ink-primary flex flex-col">
       <Topbar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onOpenQuickAdd={() => setQuickAddOpen(true)}
+        onOpenQuickAdd={openNewTransaction}
         onOpenAuth={() => {}}
         onExportJSON={handleExportJSON}
         onResetDemo={() => {}}
@@ -82,11 +100,11 @@ const AppShell: React.FC = () => {
 
       {apiError && (
         <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#FDF2F1] border border-[#EBC7C4] text-xs text-[#B4433B]">
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-negative-bg border border-negative-border text-xs text-negative">
             <span>{apiError}</span>
             <button
               onClick={clearApiError}
-              className="p-1 rounded hover:bg-[#F8DFDC] cursor-pointer"
+              className="p-1 rounded hover:bg-negative/10 transition-colors cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -96,17 +114,26 @@ const AppShell: React.FC = () => {
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9">
         <Suspense fallback={<TabFallback />}>
-          {activeTab === 'dashboard' && <DashboardView onNavigate={setActiveTab} />}
+          {activeTab === 'dashboard' && (
+            <DashboardView onNavigate={setActiveTab} onEditTransaction={openEditTransaction} />
+          )}
           {activeTab === 'projections' && <ProjectionsView />}
           {activeTab === 'transactions' && (
-            <TransactionsView onOpenQuickAdd={() => setQuickAddOpen(true)} />
+            <TransactionsView
+              onOpenQuickAdd={openNewTransaction}
+              onEditTransaction={openEditTransaction}
+            />
           )}
           {activeTab === 'accounts' && <AccountsCardsView />}
           {activeTab === 'planning' && <PlanningView />}
         </Suspense>
       </main>
 
-      <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
+      <QuickAddModal
+        open={quickAddOpen}
+        onClose={closeTransactionModal}
+        editingTransaction={editingTransaction}
+      />
     </div>
   );
 };

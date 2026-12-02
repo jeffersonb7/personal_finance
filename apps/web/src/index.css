@@ -1,10 +1,42 @@
 @import "tailwindcss";
 
+@theme {
+  /* Calm Paper Palette — Tokens oficiais do Design System */
+  --color-canvas: #F8F8F6;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F2F2EE;
+  --color-surface-hover: #FAF9F6;
+  --color-hairline: #EAEAE6;
+
+  --color-ink-primary: #18181B;
+  --color-ink-secondary: #63636B;
+  --color-ink-muted: #94949C;
+
+  --color-action-primary: #1F2937;
+  --color-action-primary-hover: #111827;
+
+  --color-positive: #1F6E52;
+  --color-positive-bg: #EDF6F2;
+  --color-positive-border: #CBE5D9;
+
+  --color-negative: #B4433B;
+  --color-negative-bg: #FDF2F1;
+  --color-negative-border: #EBC7C4;
+
+  --color-warning: #9A671A;
+  --color-warning-bg: #FBF6EC;
+  --color-warning-border: #E9D8B4;
+
+  --color-projection: #2B5F8A;
+  --color-projection-bg: #EEF4F9;
+  --color-projection-border: #D3E2EE;
+}
+
 @layer base {
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #F8F8F6;
-    color: #18181B;
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
   }
 
   .tabular-nums {

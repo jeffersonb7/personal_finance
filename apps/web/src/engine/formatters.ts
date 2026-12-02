@@ -68,14 +68,17 @@ export function formatMonthFull(monthKey: string): string {
 
 /**
  * Determines which billing month (YYYY-MM) a credit card purchase belongs to,
- * based on the card's closingDay and dueDay (Brazilian standard).
+ * based on the card's closingDay and dueDay (1..31, Brazilian standard).
+ * On shorter months, closingDay is clamped to the last valid day of the month.
  */
 export function computeBillingMonth(purchaseDateISO: string, closingDay: number, dueDay: number): string {
   const date = parseISODate(purchaseDateISO);
   const day = date.getDate();
+  const lastDayOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const effectiveClosingDay = Math.min(closingDay, lastDayOfMonth);
   let offset = 0;
   // If purchased on or after closing day, it goes to next invoice cycle
-  if (day >= closingDay) {
+  if (day >= effectiveClosingDay) {
     offset += 1;
   }
   // If dueDay < closingDay, the bill due date falls in the following calendar month

@@ -195,6 +195,42 @@ Uma história só é concluída quando:
   - [ ] Workflow executa `npm test` + `npm run build` em `apps/web`.
   - [ ] Workflow executa `mix format --check-formatted`, `mix compile --warnings-as-errors` e `mix test` com service PostgreSQL em `apps/api`.
 
+### `FV-020` — Sistema de Logging Estruturado & Rastreamento de Erros (Observabilidade)
+- **Prioridade:** `P1` | **Tamanho:** `M` | **Status:** `A Fazer`
+- **História:** Como mantenedor da aplicação, quero um sistema centralizado de logging estruturado no backend e captura de erros no frontend com correlação por `request_id`, para diagnosticar rapidamente erros como `404` (*Recurso não encontrado*), `422` e falhas inesperadas `5xx`.
+- **Critérios de Aceite:**
+  - [ ] **Backend Elixir:** Plug de `request_id` (header `X-Request-Id`) + logs estruturados em JSON contendo método, rota, status HTTP, latência, `user_id`, código/motivo do erro e parâmetros sanitizados (sem senhas, tokens ou dados criptografados).
+  - [ ] **Erros de Domínio (`404`/`422`/`500`):** logar explicitamente qual recurso ou FK falhou (ex.: `category_id`, `account_id`, `credit_card_id`) em nível `warning`/`error` antes de retornar a resposta amigável ao cliente.
+  - [ ] **Frontend React:** Error Boundary global + interceptador centralizado em `api.ts` registrando falhas HTTP com `request_id`, rota da tela e contexto da ação (com suporte opcional a envio para serviço externo ou endpoint de telemetria).
+  - [ ] **Redação de Dados Sensíveis (LGPD):** garantir filtragem automática de campos sensíveis (`password`, `token`, `cookie`, valores/notas cifradas) nos logs.
+
+### `FV-021` — Sistema de Notificações & Alertas Financeiros
+- **Prioridade:** `P1` | **Tamanho:** `L` | **Status:** `A Fazer`
+- **História:** Como usuário, quero receber notificações proativas sobre vencimentos de contas recorrentes, fechamento/vencimento de faturas, estouro de orçamento e risco de liquidez, para nunca perder prazos ou ser surpreendido no caixa.
+- **Critérios de Aceite:**
+  - [ ] **Persistência & API (`notifications`):** tabela de notificações por usuário (`type`, `severity`, `title`, `body`, `read_at`, `metadata`, `dedup_key`) com endpoints `GET /api/v1/notifications`, `PATCH /api/v1/notifications/:id/read` e `POST /api/v1/notifications/read_all`.
+  - [ ] **Gatilhos Financeiros Automáticos:**
+    - Recorrências e lançamentos pendentes vencendo em `D-3`, `D-1` e `D-0`.
+    - Fechamento e vencimento de fatura de cartão de crédito.
+    - Categoria atingindo `≥ 80%` (alerta) ou `> 100%` (estouro) do teto mensal.
+    - Projeção de saldo caindo abaixo da reserva mínima (`safety_threshold_cents`).
+  - [ ] **Central In-App (`Topbar`):** ícone discreto de notificações com contador de não lidas, painel suspenso seguindo o Design System (*Calm Paper*) e ação de marcar como lida / ir direto ao item.
+  - [ ] **Preferências & Canais Futuros:** configuração por usuário para silenciar tipos de alerta e arquitetura preparada para envio externo (e-mail / Web Push / Telegram).
+
+### `FV-022` — Aprimoramento da Importação de Extratos (Pré-visualização, Origem Bancária, Filtros e Validação)
+- **Prioridade:** `P1` | **Tamanho:** `M` | **Status:** `A Fazer`
+- **História:** Como usuário, quero selecionar o banco de origem, filtrar por período, validar datas e valores e pré-visualizar exatamente como os lançamentos ficarão antes de confirmar a importação, para evitar erros, duplicatas ou sujeira no extrato.
+- **Critérios de Aceite:**
+  - [ ] **Seleção de Origem (Banco & Destino — Conta ou Cartão):** permitir selecionar a instituição/layout de origem (ex.: Nubank, Itaú, Inter, Bradesco, Santander, C6, CSV genérico / OFX) e escolher o destino entre **conta bancária** (`account_id`) **ou cartão de crédito** (`credit_card_id`, com cálculo/seleção do `billing_month` da fatura), aplicando o mapeamento de colunas e convenção de sinais correspondente.
+  - [ ] **Backend Elixir (`CSVImporter`):** estender `POST /api/v1/transactions/import` para aceitar `credit_card_id` (além de `account_id`), atribuindo `billing_month` automaticamente (ou via parâmetro) sem alterar o saldo da conta bancária na importação de fatura.
+  - [ ] **Pré-visualização Interativa:** exibir tabela de pré-visualização antes de salvar, mostrando data, descrição, valor, tipo (receita/despesa), categoria sugerida e status de cada linha, permitindo incluir/excluir linhas individualmente e ver o resumo total (quantidade, entradas, saídas e impacto no saldo).
+  - [ ] **Filtro por Período (Datas):** permitir definir data inicial e data final na tela de importação para filtrar apenas os lançamentos desejados antes de confirmar.
+  - [ ] **Validação de Datas e Valores:** validar rigorosamente cada linha quanto a:
+    - Datas válidas (formatos `DD/MM/AAAA`, `AAAA-MM-DD`, etc.), destacando linhas com data ausente ou inválida.
+    - Valores numéricos válidos (suporte a formato brasileiro `1.250,50` e internacional `1250.50`, sinal de entrada/saída, bloqueio de valores zerados ou `NaN`).
+  - [ ] **Identificação de Receita vs. Despesa:** suportar diferentes convenções por banco/origem (sinal `+/-`, coluna explícita `Tipo`/`D`/`C`/`Débito`/`Crédito`, e faturas de cartão onde compras vêm positivas), com opção de **inverter sinais** em lote e **alternar individualmente** entre `Despesa` e `Receita` na pré-visualização antes de importar.
+  - [ ] **Feedback Claro de Erros & Duplicatas:** exibir resumo antes da confirmação com total de linhas válidas, linhas com erro (com motivo por linha) e possíveis duplicatas já existentes no extrato, impedindo a importação de registros inválidos.
+
 ---
 
 ## Roadmap Sugerido por Sprints
@@ -204,4 +240,4 @@ Uma história só é concluída quando:
 | **Sprint 1** | API Elixir Base + Auth + Contas/Cartões | `FV-003`, `FV-004`, `FV-005`, `FV-006` |
 | **Sprint 2** | Transações Atômicas + Recorrências + Orçamentos | `FV-007`, `FV-010`, `FV-011`, `FV-012` |
 | **Sprint 3** | Motor de Projeções em Elixir + Integração Web | `FV-013`, `FV-014`, `FV-015`, `FV-017`, `FV-018` |
-| **Sprint 4** | Importação CSV/OFX + Snapshots + CI/CD | `FV-009`, `FV-016`, `FV-019` |
+| **Sprint 4** | Importação CSV/OFX + Snapshots + Observabilidade + Notificações | `FV-009`, `FV-016`, `FV-019`, `FV-020`, `FV-021`, `FV-022` |

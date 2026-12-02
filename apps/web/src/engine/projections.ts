@@ -1,14 +1,24 @@
 import {
+  CardBillLifecycle,
+  CardBillStatus,
+  CreditCard,
+  CreditCardBillPayment,
   DailyProjectionEvent,
   DailyProjectionPoint,
   FinanceState,
   MonthlyProjectionPoint,
+  PurchaseCreditCardImpact,
+  PurchaseInstallmentImpact,
+  PurchaseProjectionPoint,
+  PurchaseSimulationInput,
+  PurchaseSimulationResult,
   RecurringRule,
   ScenarioConfig,
   Transaction,
 } from '../types/finance';
 import {
   addMonthsToKey,
+  computeBillingMonth,
   formatMonthLabel,
   formatShortDateBR,
   getMonthKey,
@@ -60,14 +70,129 @@ export function getCardBillForMonth(
 }
 
 /**
+ * Computes total amount already paid for a credit card bill in a given billing month (YYYY-MM).
+ */
+export function getCardBillPaidForMonth(
+  payments: CreditCardBillPayment[] | undefined,
+  cardId: string,
+  monthKey: string
+): number {
+  if (!payments || payments.length === 0) return 0;
+  return Math.round(
+    payments
+      .filter((p) => p.creditCardId === cardId && p.billingMonth === monthKey)
+      .reduce((sum, p) => sum + p.amount, 0) * 100
+  ) / 100;
+}
+
+/**
+ * Computes remaining unpaid amount for a credit card bill in a given billing month (YYYY-MM).
+ */
+export function getCardBillRemainingForMonth(
+  transactions: Transaction[],
+  payments: CreditCardBillPayment[] | undefined,
+  cardId: string,
+  monthKey: string
+): number {
+  const total = getCardBillForMonth(transactions, cardId, monthKey);
+  const paid = getCardBillPaidForMonth(payments, cardId, monthKey);
+  return Math.max(0, Math.round((total - paid) * 100) / 100);
+}
+
+/**
+ * Derives payment status ('paid' | 'partial' | 'open') for a credit card bill.
+ */
+export function getCardBillStatus(totalBill: number, paidAmount: number): CardBillStatus {
+  if (totalBill > 0 && paidAmount >= totalBill - 0.005) return 'paid';
+  if (paidAmount > 0) return 'partial';
+  return 'open';
+}
+
+function clampDayToMonth(monthKey: string, day: number): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10);
+  const lastDay = new Date(year, month, 0).getDate();
+  const clamped = Math.min(Math.max(1, day), lastDay);
+  return `${monthKey}-${String(clamped).padStart(2, '0')}`;
+}
+
+/**
+ * Computes the exact closingDate and dueDate (YYYY-MM-DD) for a credit card billingMonth (YYYY-MM).
+ * If dueDay < closingDay (e.g., closes day 24, due day 1), the bill closes in the previous month.
+ */
+export function getCardBillCycleDates(
+  card: Pick<CreditCard, 'closingDay' | 'dueDay'>,
+  billingMonth: string
+): { closingDate: string; dueDate: string } {
+  const dueDate = clampDayToMonth(billingMonth, card.dueDay);
+  const closingMonth =
+    card.dueDay < card.closingDay ? addMonthsToKey(billingMonth, -1) : billingMonth;
+  const closingDate = clampDayToMonth(closingMonth, card.closingDay);
+  return { closingDate, dueDate };
+}
+
+/**
+ * Computes the full lifecycle of a credit card bill for a billingMonth:
+ * - paid: fully settled
+ * - partial: partially paid
+ * - overdue: unpaid and past dueDate
+ * - closed: unpaid, on/after closingDate and on/before dueDate (ready to pay)
+ * - open: currently accumulating charges (previous cycle closed, this cycle not yet closed)
+ * - future: upcoming billing cycle that hasn't started yet
+ */
+export function getCardBillLifecycle(
+  card: Pick<CreditCard, 'closingDay' | 'dueDay'>,
+  billingMonth: string,
+  totalBill: number,
+  paidAmount: number,
+  referenceDate: Date = new Date()
+): CardBillLifecycle {
+  const { closingDate, dueDate } = getCardBillCycleDates(card, billingMonth);
+  const todayISO = toISODate(referenceDate);
+  const remaining = Math.max(0, Math.round((totalBill - paidAmount) * 100) / 100);
+
+  const prevCycleClosingDate = getCardBillCycleDates(
+    card,
+    addMonthsToKey(billingMonth, -1)
+  ).closingDate;
+
+  let status: CardBillStatus;
+  if (totalBill > 0 && paidAmount >= totalBill - 0.005) {
+    status = 'paid';
+  } else if (paidAmount > 0) {
+    status = 'partial';
+  } else if (totalBill > 0 && todayISO > dueDate) {
+    status = 'overdue';
+  } else if (todayISO >= closingDate) {
+    status = 'closed';
+  } else if (todayISO < prevCycleClosingDate) {
+    status = 'future';
+  } else {
+    status = 'open';
+  }
+
+  return {
+    billingMonth,
+    closingDate,
+    dueDate,
+    total: Math.round(totalBill * 100) / 100,
+    paid: Math.round(paidAmount * 100) / 100,
+    remaining,
+    status,
+  };
+}
+
+/**
  * Computes current committed limit (all unpaid / current & future billing months) for a credit card.
  */
 export function getCardUsedLimit(
   transactions: Transaction[],
   cardId: string,
-  referenceMonthKey: string
+  referenceMonthKey: string,
+  payments?: CreditCardBillPayment[]
 ): number {
-  return transactions
+  const rawUsed = transactions
     .filter(
       (t) =>
         t.creditCardId === cardId &&
@@ -75,6 +200,52 @@ export function getCardUsedLimit(
         (t.billingMonth || t.date.slice(0, 7)) >= referenceMonthKey
     )
     .reduce((sum, t) => sum + t.amount, 0);
+
+  const paidCurrentAndFuture = (payments || [])
+    .filter((p) => p.creditCardId === cardId && p.billingMonth >= referenceMonthKey)
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  return Math.max(0, Math.round((rawUsed - paidCurrentAndFuture) * 100) / 100);
+}
+
+/**
+ * Resolves the effective amount of a recurring rule on a specific date (YYYY-MM-DD or Date).
+ * Uses the most recent scheduled amount change with `effectiveFrom <= date`,
+ * or falls back to the rule's initial `amount`.
+ */
+export function getRecurringRuleAmountForDate(
+  rule: RecurringRule,
+  dateOrISO: Date | string
+): number {
+  const iso = typeof dateOrISO === 'string' ? dateOrISO : toISODate(dateOrISO);
+  const changes = rule.amountChanges;
+  if (!changes || changes.length === 0) return rule.amount;
+
+  let effective = rule.amount;
+  let latestDate = '';
+  for (const ch of changes) {
+    if (ch.effectiveFrom <= iso && ch.effectiveFrom >= latestDate) {
+      latestDate = ch.effectiveFrom;
+      effective = ch.amount;
+    }
+  }
+  return effective;
+}
+
+/**
+ * Resolves the effective amount of a recurring rule for a specific month (YYYY-MM),
+ * evaluating on the rule's occurrence date within that month.
+ */
+export function getRecurringRuleAmountForMonth(
+  rule: RecurringRule,
+  monthKey: string
+): number {
+  const [yStr, mStr] = monthKey.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10);
+  const lastDay = new Date(year, month, 0).getDate();
+  const day = String(Math.min(rule.dayOfMonth, lastDay)).padStart(2, '0');
+  return getRecurringRuleAmountForDate(rule, `${monthKey}-${day}`);
 }
 
 /**
@@ -197,7 +368,10 @@ export function computeFinancialSummary(
   // Runway days: how many days liquid + savings can sustain average monthly expenses
   const monthlyRecurringExp = state.recurringRules
     .filter((r) => r.active && r.type === 'expense')
-    .reduce((sum, r) => sum + (r.frequency === 'yearly' ? r.amount / 12 : r.amount), 0);
+    .reduce((sum, r) => {
+      const effAmount = getRecurringRuleAmountForDate(r, referenceDate);
+      return sum + (r.frequency === 'yearly' ? effAmount / 12 : effAmount);
+    }, 0);
   const avgDailyVar = computeAverageDailyVariableExpense(state, referenceDate);
   const dailyBurn = Math.max(50, monthlyRecurringExp / 30 + avgDailyVar);
   const totalAccessibleCash = state.accounts
@@ -274,33 +448,37 @@ export function generateShortTermProjection(
     for (const rule of state.recurringRules) {
       if (rule.creditCardId) continue; // handled via card bill
       if (ruleTriggersOnDate(rule, d)) {
+        const effAmount = getRecurringRuleAmountForDate(rule, d);
         if (rule.type === 'income') {
-          baseIn += rule.amount;
+          baseIn += effAmount;
           const isPaused = scenario.incomePauseMonths > 0 && monthsElapsed < scenario.incomePauseMonths;
-          const adjusted = isPaused ? 0 : rule.amount * (1 + scenario.incomeDeltaPercent / 100);
+          const adjusted = isPaused ? 0 : effAmount * (1 + scenario.incomeDeltaPercent / 100);
           scenIn += adjusted;
-          events.push({ description: rule.description, amount: rule.amount, source: 'recurring', categoryId: rule.categoryId });
+          events.push({ description: rule.description, amount: effAmount, source: 'recurring', categoryId: rule.categoryId });
         } else {
-          baseOut += rule.amount;
+          baseOut += effAmount;
           const adjusted = rule.isFixed
-            ? rule.amount
-            : rule.amount * (1 - scenario.variableExpenseCutPercent / 100);
+            ? effAmount
+            : effAmount * (1 - scenario.variableExpenseCutPercent / 100);
           scenOut += adjusted;
-          events.push({ description: rule.description, amount: -rule.amount, source: 'recurring', categoryId: rule.categoryId });
+          events.push({ description: rule.description, amount: -effAmount, source: 'recurring', categoryId: rule.categoryId });
         }
       }
     }
 
     // 3. Credit card bill due dates
+    const lastDayOfMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
     for (const card of state.creditCards) {
-      if (dayOfMonth === card.dueDay) {
+      if (dayOfMonth === Math.min(card.dueDay, lastDayOfMonth)) {
         // Actual + installment transactions already billed to this month
         const actualBill = getCardBillForMonth(state.transactions, card.id, monthKey);
+        const alreadyPaid = getCardBillPaidForMonth(state.cardBillPayments, card.id, monthKey);
         // Plus recurring card subscriptions
         const recurringCardTotal = state.recurringRules
           .filter((r) => r.active && r.creditCardId === card.id && r.type === 'expense')
-          .reduce((s, r) => s + r.amount, 0);
-        const totalBill = actualBill > 0 ? Math.max(actualBill, recurringCardTotal) : recurringCardTotal;
+          .reduce((s, r) => s + getRecurringRuleAmountForMonth(r, monthKey), 0);
+        const grossBill = actualBill > 0 ? Math.max(actualBill, recurringCardTotal) : recurringCardTotal;
+        const totalBill = Math.max(0, Math.round((grossBill - alreadyPaid) * 100) / 100);
 
         if (totalBill > 0) {
           baseOut += totalBill;
@@ -390,20 +568,7 @@ export function generateLongTermProjection(
   let scenCash = baseCash;
   let scenInv = baseInv;
 
-  const monthlyRecurringIncome = state.recurringRules
-    .filter((r) => r.active && r.type === 'income')
-    .reduce((s, r) => s + (r.frequency === 'yearly' ? r.amount / 12 : r.frequency === 'biweekly' ? r.amount * 2 : r.amount), 0);
-
-  const monthlyFixedExpense = state.recurringRules
-    .filter((r) => r.active && r.type === 'expense' && r.isFixed)
-    .reduce((s, r) => s + (r.frequency === 'yearly' ? r.amount / 12 : r.amount), 0);
-
-  const monthlyVariableRecurring = state.recurringRules
-    .filter((r) => r.active && r.type === 'expense' && !r.isFixed)
-    .reduce((s, r) => s + (r.frequency === 'yearly' ? r.amount / 12 : r.amount), 0);
-
   const avgDailyVar = computeAverageDailyVariableExpense(state, referenceDate);
-  const monthlyVariableBaseline = monthlyVariableRecurring + avgDailyVar * 30;
 
   // Baseline return rate weighted from investment accounts (default 10% a.a.)
   const baseAnnualReturn = 10.0;
@@ -419,9 +584,33 @@ export function generateLongTermProjection(
     const monthKey = addMonthsToKey(startMonthKey, m);
     const inflationFactor = Math.pow(1 + monthlyInflation, m);
 
-    // Existing future card installments in this month
+    const monthlyRecurringIncome = state.recurringRules
+      .filter((r) => r.active && r.type === 'income')
+      .reduce((s, r) => {
+        const eff = getRecurringRuleAmountForMonth(r, monthKey);
+        return s + (r.frequency === 'yearly' ? eff / 12 : r.frequency === 'biweekly' ? eff * 2 : r.frequency === 'weekly' ? eff * 4 : eff);
+      }, 0);
+
+    const monthlyFixedExpense = state.recurringRules
+      .filter((r) => r.active && r.type === 'expense' && r.isFixed)
+      .reduce((s, r) => {
+        const eff = getRecurringRuleAmountForMonth(r, monthKey);
+        return s + (r.frequency === 'yearly' ? eff / 12 : r.frequency === 'biweekly' ? eff * 2 : r.frequency === 'weekly' ? eff * 4 : eff);
+      }, 0);
+
+    const monthlyVariableRecurring = state.recurringRules
+      .filter((r) => r.active && r.type === 'expense' && !r.isFixed)
+      .reduce((s, r) => {
+        const eff = getRecurringRuleAmountForMonth(r, monthKey);
+        return s + (r.frequency === 'yearly' ? eff / 12 : r.frequency === 'biweekly' ? eff * 2 : r.frequency === 'weekly' ? eff * 4 : eff);
+      }, 0);
+
+    const monthlyVariableBaseline = monthlyVariableRecurring + avgDailyVar * 30;
+
+    // Existing future card installments in this month (minus any already paid)
     const cardBillTotal = state.creditCards.reduce(
-      (sum, c) => sum + getCardBillForMonth(state.transactions, c.id, monthKey),
+      (sum, c) =>
+        sum + getCardBillRemainingForMonth(state.transactions, state.cardBillPayments, c.id, monthKey),
       0
     );
 
@@ -472,4 +661,260 @@ export function generateLongTermProjection(
   }
 
   return points;
+}
+
+/**
+ * Splits a BRL amount across `installments` using exact integer cent math,
+ * placing any remainder cents on the first installment (Brazilian standard).
+ */
+export function splitInstallmentAmounts(totalAmount: number, installments: number): number[] {
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    throw new Error('O valor da compra deve ser maior que zero.');
+  }
+  if (!Number.isInteger(installments) || installments < 1 || installments > 48) {
+    throw new Error('O número de parcelas deve ser um inteiro entre 1 e 48.');
+  }
+
+  const totalCents = Math.round(totalAmount * 100);
+  const baseCents = Math.floor(totalCents / installments);
+  const remainderCents = totalCents % installments;
+
+  const result: number[] = [];
+  for (let i = 0; i < installments; i++) {
+    const cents = i === 0 ? baseCents + remainderCents : baseCents;
+    result.push(cents / 100);
+  }
+  return result;
+}
+
+/**
+ * Pure, read-only ephemeral simulation of a potential purchase (cash account or credit card
+ * 1x..Nx installments) comparing Baseline vs. With Purchase without mutating `FinanceState`.
+ */
+export function simulatePurchaseProjection(
+  state: FinanceState,
+  input: PurchaseSimulationInput,
+  referenceDate = new Date()
+): PurchaseSimulationResult {
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw new Error('O valor da compra deve ser maior que zero.');
+  }
+
+  const installments = Math.trunc(input.installments);
+  if (!Number.isInteger(installments) || installments < 1 || installments > 48) {
+    throw new Error('O número de parcelas deve estar entre 1 e 48.');
+  }
+  if (input.paymentMethod === 'account' && installments > 1) {
+    throw new Error('Compras à vista em conta bancária aceitam apenas 1 parcela.');
+  }
+
+  const months = Math.trunc(input.months);
+  if (!Number.isInteger(months) || months < 1 || months > 60) {
+    throw new Error('O horizonte da simulação deve estar entre 1 e 60 meses.');
+  }
+
+  const account =
+    input.paymentMethod === 'account'
+      ? state.accounts.find((a) => a.id === input.accountId)
+      : undefined;
+  const card =
+    input.paymentMethod === 'credit_card'
+      ? state.creditCards.find((c) => c.id === input.creditCardId)
+      : undefined;
+
+  if (input.paymentMethod === 'account' && !account) {
+    throw new Error('Conta bancária selecionada não encontrada.');
+  }
+  if (input.paymentMethod === 'credit_card' && !card) {
+    throw new Error('Cartão de crédito selecionado não encontrado.');
+  }
+
+  const startMonthKey = getMonthKey(referenceDate);
+  const purchaseDate = input.purchaseDate || toISODate(referenceDate);
+  const description = input.description.trim() || 'Compra simulada';
+
+  const startCash = state.accounts
+    .filter((a) => a.includeInLiquidity && a.type !== 'debt')
+    .reduce((s, a) => s + a.balance, 0);
+
+  const avgDailyVar = computeAverageDailyVariableExpense(state, referenceDate);
+  const monthlyGoalContribution = state.goals.reduce((s, g) => s + g.monthlyContribution, 0);
+  const monthlyInflation = Math.pow(1 + DEFAULT_SCENARIO.annualInflationRate / 100, 1 / 12) - 1;
+
+  const impactByMonth = new Map<string, number>();
+  let firstBillingMonth: string | undefined;
+  let creditCardImpact: PurchaseCreditCardImpact | null = null;
+
+  if (input.paymentMethod === 'account') {
+    const purchaseMonth = getMonthKey(purchaseDate);
+    const effectiveMonth = purchaseMonth < startMonthKey ? startMonthKey : purchaseMonth;
+    impactByMonth.set(effectiveMonth, Math.round(input.amount * 100) / 100);
+  } else if (card) {
+    firstBillingMonth = computeBillingMonth(purchaseDate, card.closingDay, card.dueDay);
+    const splits = splitInstallmentAmounts(input.amount, installments);
+
+    const installmentSchedule: PurchaseInstallmentImpact[] = splits.map((amt, idx) => {
+      const billingMonth = addMonthsToKey(firstBillingMonth!, idx);
+      const baselineInvoice = getCardBillForMonth(state.transactions, card.id, billingMonth);
+      const simulatedInvoice = Math.round((baselineInvoice + amt) * 100) / 100;
+
+      const targetMonth = billingMonth < startMonthKey ? startMonthKey : billingMonth;
+      impactByMonth.set(
+        targetMonth,
+        Math.round(((impactByMonth.get(targetMonth) || 0) + amt) * 100) / 100
+      );
+
+      return {
+        installmentNumber: idx + 1,
+        totalInstallments: installments,
+        billingMonth,
+        label: formatMonthLabel(billingMonth),
+        amount: amt,
+        baselineInvoice: Math.round(baselineInvoice * 100) / 100,
+        simulatedInvoice,
+      };
+    });
+
+    const usedLimitBefore = Math.round(
+      getCardUsedLimit(state.transactions, card.id, startMonthKey, state.cardBillPayments) * 100
+    ) / 100;
+    const usedLimitAfter = Math.round((usedLimitBefore + input.amount) * 100) / 100;
+
+    creditCardImpact = {
+      creditCardId: card.id,
+      creditCardName: card.name,
+      closingDay: card.closingDay,
+      dueDay: card.dueDay,
+      limit: card.limit,
+      usedLimitBefore,
+      usedLimitAfter,
+      availableLimitBefore: Math.max(0, Math.round((card.limit - usedLimitBefore) * 100) / 100),
+      availableLimitAfter: Math.round((card.limit - usedLimitAfter) * 100) / 100,
+      exceedsLimit: usedLimitAfter > card.limit,
+      installments: installmentSchedule,
+    };
+  }
+
+  let baseCash = startCash;
+  let simCash = startCash;
+  const points: PurchaseProjectionPoint[] = [];
+
+  for (let m = 0; m < months; m++) {
+    const monthKey = addMonthsToKey(startMonthKey, m);
+    const allCardsBill = state.creditCards.reduce(
+      (sum, c) =>
+        sum + getCardBillRemainingForMonth(state.transactions, state.cardBillPayments, c.id, monthKey),
+      0
+    );
+    const monthlyPurchaseImpact = impactByMonth.get(monthKey) || 0;
+
+    if (m === 0) {
+      simCash -= monthlyPurchaseImpact;
+    } else {
+      const inflationFactor = Math.pow(1 + monthlyInflation, m);
+      const toMonthly = (r: RecurringRule) => {
+        const eff = getRecurringRuleAmountForMonth(r, monthKey);
+        return r.frequency === 'yearly'
+          ? eff / 12
+          : r.frequency === 'biweekly'
+            ? eff * 2
+            : r.frequency === 'weekly'
+              ? eff * 4
+              : eff;
+      };
+      const monthlyRecurringIncome = state.recurringRules
+        .filter((r) => r.active && r.type === 'income')
+        .reduce((s, r) => s + toMonthly(r), 0);
+      const monthlyFixedExpense = state.recurringRules
+        .filter((r) => r.active && r.type === 'expense' && r.isFixed)
+        .reduce((s, r) => s + toMonthly(r), 0);
+      const monthlyVariableRecurring = state.recurringRules
+        .filter((r) => r.active && r.type === 'expense' && !r.isFixed)
+        .reduce((s, r) => s + toMonthly(r), 0);
+      const monthlyVariableBaseline = monthlyVariableRecurring + avgDailyVar * 30;
+
+      const baseExpenses =
+        monthlyFixedExpense * inflationFactor +
+        monthlyVariableBaseline * inflationFactor +
+        allCardsBill;
+      const baseSurplus = monthlyRecurringIncome - baseExpenses;
+      const baseAutoInvest = Math.min(Math.max(0, baseSurplus), monthlyGoalContribution);
+      const netBaseChange = baseSurplus - baseAutoInvest;
+
+      baseCash += netBaseChange;
+      simCash += netBaseChange - monthlyPurchaseImpact;
+    }
+
+    const roundedBase = Math.round(baseCash * 100) / 100;
+    const roundedSim = Math.round(simCash * 100) / 100;
+
+    const baselineCardBill = card
+      ? Math.round(getCardBillForMonth(state.transactions, card.id, monthKey) * 100) / 100
+      : Math.round(allCardsBill * 100) / 100;
+    const simulatedCardBill = card
+      ? Math.round((baselineCardBill + monthlyPurchaseImpact) * 100) / 100
+      : baselineCardBill;
+
+    points.push({
+      month: monthKey,
+      label: formatMonthLabel(monthKey),
+      baselineBalance: roundedBase,
+      simulatedBalance: roundedSim,
+      delta: Math.round((roundedSim - roundedBase) * 100) / 100,
+      monthlyPurchaseImpact: Math.round(monthlyPurchaseImpact * 100) / 100,
+      baselineCardBill,
+      simulatedCardBill,
+      isNegative: roundedSim < 0,
+      isBelowSafetyThreshold: roundedSim < state.safetyThreshold,
+    });
+  }
+
+  const last = points[points.length - 1];
+  const minBase = points.reduce(
+    (min, p) => (p.baselineBalance < min.baselineBalance ? p : min),
+    points[0]
+  );
+  const minSim = points.reduce(
+    (min, p) => (p.simulatedBalance < min.simulatedBalance ? p : min),
+    points[0]
+  );
+  const firstNeg = points.find((p) => p.isNegative);
+  const firstBelow = points.find((p) => p.isBelowSafetyThreshold);
+
+  const goesNegative = Boolean(firstNeg);
+  const belowSafetyThreshold = Boolean(firstBelow);
+  const exceedsLimit = Boolean(creditCardImpact?.exceedsLimit);
+
+  const status: 'safe' | 'warning' | 'danger' = goesNegative
+    ? 'danger'
+    : belowSafetyThreshold || exceedsLimit
+      ? 'warning'
+      : 'safe';
+
+  return {
+    input: {
+      ...input,
+      description,
+      purchaseDate,
+      installments,
+      months,
+    },
+    startingLiquidBalance: Math.round(startCash * 100) / 100,
+    safetyThreshold: state.safetyThreshold,
+    firstBillingMonth,
+    endingBaselineBalance: last.baselineBalance,
+    endingSimulatedBalance: last.simulatedBalance,
+    finalDelta: last.delta,
+    minBaselineBalance: minBase.baselineBalance,
+    minBaselineMonth: minBase.month,
+    minSimulatedBalance: minSim.simulatedBalance,
+    minSimulatedMonth: minSim.month,
+    goesNegative,
+    belowSafetyThreshold,
+    firstNegativeMonth: firstNeg?.month,
+    firstBelowSafetyMonth: firstBelow?.month,
+    status,
+    creditCardImpact,
+    points,
+  };
 }

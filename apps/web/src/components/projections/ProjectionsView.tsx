@@ -19,9 +19,11 @@ import {
 } from '../../engine/projections';
 import { formatBRL, formatDateBR } from '../../engine/formatters';
 import { ScenarioConfig } from '../../types/finance';
+import { InfoTooltip } from '../ui/InfoTooltip';
 import { Money } from '../ui/Money';
+import { PurchasePreviewPanel } from './PurchasePreviewPanel';
 
-type HorizonMode = 'short' | 'long';
+type HorizonMode = 'short' | 'long' | 'purchase';
 
 export const ProjectionsView: React.FC = () => {
   const { state, setSafetyThreshold, savedScenarios, saveScenario, deleteSavedScenario } =
@@ -29,6 +31,7 @@ export const ProjectionsView: React.FC = () => {
   const [mode, setMode] = useState<HorizonMode>('long');
   const [shortDays, setShortDays] = useState<30 | 60 | 90>(90);
   const [longMonths, setLongMonths] = useState<12 | 24 | 36 | 60>(36);
+  const [purchaseMonths, setPurchaseMonths] = useState<3 | 6 | 12>(6);
   const [activePreset, setActivePreset] = useState<string>('reset');
   const [savingScenario, setSavingScenario] = useState(false);
   const [scenarioTitle, setScenarioTitle] = useState('');
@@ -126,20 +129,22 @@ export const ProjectionsView: React.FC = () => {
       {/* Header + Horizon Controls */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#18181B]">
+          <h1 className="text-xl font-semibold tracking-tight text-ink-primary">
             Projeções e simulador de cenários
           </h1>
-          <p className="text-xs text-[#63636B] mt-1">
+          <p className="text-xs text-ink-secondary mt-1">
             Compare sua trajetória base com hipóteses futuras sem alterar seus dados reais
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-[#EFEFEA] p-1">
+          <div className="inline-flex rounded-lg bg-surface-subtle p-1">
             <button
               onClick={() => setMode('short')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                mode === 'short' ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#63636B] hover:text-[#18181B]'
+                mode === 'short'
+                  ? 'bg-surface text-ink-primary shadow-xs'
+                  : 'text-ink-secondary hover:text-ink-primary'
               }`}
             >
               Curto prazo (diário)
@@ -147,44 +152,82 @@ export const ProjectionsView: React.FC = () => {
             <button
               onClick={() => setMode('long')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                mode === 'long' ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#63636B] hover:text-[#18181B]'
+                mode === 'long'
+                  ? 'bg-surface text-ink-primary shadow-xs'
+                  : 'text-ink-secondary hover:text-ink-primary'
               }`}
             >
               Longo prazo (patrimônio)
             </button>
+            <button
+              onClick={() => setMode('purchase')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'purchase'
+                  ? 'bg-surface text-ink-primary shadow-xs'
+                  : 'text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              Posso comprar?
+            </button>
           </div>
 
-          <div className="inline-flex rounded-lg bg-[#EFEFEA] p-1">
+          <div className="inline-flex rounded-lg bg-surface-subtle p-1">
             {mode === 'short'
               ? ([30, 60, 90] as const).map((d) => (
                   <button
                     key={d}
                     onClick={() => setShortDays(d)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                      shortDays === d ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#63636B]'
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      shortDays === d
+                        ? 'bg-surface text-ink-primary shadow-xs'
+                        : 'text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
                     {d}d
                   </button>
                 ))
-              : ([12, 24, 36, 60] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => setLongMonths(m)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                      longMonths === m ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#63636B]'
-                    }`}
-                  >
-                    {m === 60 ? '5 anos' : `${m}m`}
-                  </button>
-                ))}
+              : mode === 'purchase'
+                ? ([3, 6, 12] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setPurchaseMonths(m)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        purchaseMonths === m
+                          ? 'bg-surface text-ink-primary shadow-xs'
+                          : 'text-ink-secondary hover:text-ink-primary'
+                      }`}
+                    >
+                      {m}m
+                    </button>
+                  ))
+                : ([12, 24, 36, 60] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setLongMonths(m)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        longMonths === m
+                          ? 'bg-surface text-ink-primary shadow-xs'
+                          : 'text-ink-secondary hover:text-ink-primary'
+                      }`}
+                    >
+                      {m === 60 ? '5 anos' : `${m}m`}
+                    </button>
+                  ))}
           </div>
         </div>
       </div>
 
+      {mode === 'purchase' ? (
+        <PurchasePreviewPanel
+          horizonMonths={purchaseMonths}
+          onHorizonChange={setPurchaseMonths}
+        />
+      ) : (
+        <>
+
       {/* Subtle Preset Chips */}
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-[#94949C] mr-1">Cenários rápidos:</span>
+        <span className="text-xs text-ink-muted mr-1">Cenários rápidos:</span>
         {[
           { id: 'optimistic', label: 'Aceleração patrimonial' },
           { id: 'frugal', label: 'Corte de gastos (-25%)' },
@@ -196,8 +239,8 @@ export const ProjectionsView: React.FC = () => {
             onClick={() => applyPreset(p.id as 'optimistic' | 'frugal' | 'stress' | 'purchase')}
             className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
               activePreset === p.id
-                ? 'bg-[#1F2937] text-white border-[#1F2937]'
-                : 'bg-white text-[#3F3F46] border-[#E5E5E0] hover:border-[#C8C8C0]'
+                ? 'bg-action-primary text-white border-action-primary'
+                : 'bg-surface text-ink-secondary border-hairline hover:border-ink-muted hover:text-ink-primary'
             }`}
           >
             {p.label}
@@ -206,7 +249,7 @@ export const ProjectionsView: React.FC = () => {
         {activePreset !== 'reset' && (
           <button
             onClick={() => applyPreset('reset')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-[#63636B] hover:text-[#18181B] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
           >
             <RotateCcw className="h-3 w-3" /> Limpar
           </button>
@@ -233,11 +276,11 @@ export const ProjectionsView: React.FC = () => {
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setSavingScenario(false);
               }}
-              className="w-44 px-3 py-1.5 rounded-lg bg-white border border-[#2B5F8A] text-xs text-[#18181B] outline-none"
+              className="w-44 px-3 py-1.5 rounded-lg bg-surface border border-projection text-xs text-ink-primary placeholder-ink-muted outline-none"
             />
             <button
               type="submit"
-              className="p-1.5 rounded-lg bg-[#1F2937] hover:bg-[#111827] text-white cursor-pointer"
+              className="p-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover text-white transition-colors cursor-pointer"
               title="Confirmar"
             >
               <Check className="h-3.5 w-3.5" />
@@ -245,7 +288,7 @@ export const ProjectionsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSavingScenario(false)}
-              className="p-1.5 rounded-lg text-[#63636B] hover:bg-[#EFEFEA] cursor-pointer"
+              className="p-1.5 rounded-lg text-ink-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
               title="Cancelar"
             >
               <X className="h-3.5 w-3.5" />
@@ -257,7 +300,7 @@ export const ProjectionsView: React.FC = () => {
               setScenarioTitle(scenario.name);
               setSavingScenario(true);
             }}
-            className="ml-auto px-3 py-1.5 rounded-lg bg-[#F2F2EE] hover:bg-[#E7E7E2] text-[#18181B] text-xs font-medium cursor-pointer"
+            className="ml-auto px-3.5 py-1.5 rounded-lg bg-surface border border-hairline hover:bg-surface-subtle text-ink-primary text-xs font-medium transition-colors cursor-pointer"
           >
             Salvar cenário
           </button>
@@ -266,11 +309,11 @@ export const ProjectionsView: React.FC = () => {
 
       {savedScenarios.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-[#94949C]">Salvos:</span>
+          <span className="text-xs text-ink-muted">Salvos:</span>
           {savedScenarios.map((sc) => (
             <div
               key={sc.id}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF4F9] border border-[#D3E2EE] text-xs text-[#2B5F8A]"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-projection-bg border border-projection-border text-xs text-projection"
             >
               <button
                 onClick={() => {
@@ -283,7 +326,7 @@ export const ProjectionsView: React.FC = () => {
               </button>
               <button
                 onClick={() => void deleteSavedScenario(sc.id)}
-                className="text-[#63636B] hover:text-[#B4433B] cursor-pointer"
+                className="text-ink-secondary hover:text-negative transition-colors cursor-pointer"
                 title="Excluir cenário"
               >
                 ×
@@ -294,73 +337,79 @@ export const ProjectionsView: React.FC = () => {
       )}
 
       {/* Unified Summary Bar */}
-      <div className="rounded-2xl bg-white border border-[#EAEAE6] p-5 grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 sm:divide-x sm:divide-[#EAEAE6]">
+      <div className="rounded-2xl bg-surface border border-hairline p-5 grid grid-cols-1 sm:grid-cols-3 gap-5 sm:gap-0 sm:divide-x sm:divide-hairline">
         {mode === 'short' ? (
           <>
             <div className="sm:pr-6">
-              <p className="text-xs text-[#63636B]">Saldo base em {shortDays} dias</p>
+              <p className="text-xs text-ink-secondary">Saldo base em {shortDays} dias</p>
               <div className="mt-1">
-                <Money value={shortSummary.endBase} size="lg" className="text-[#18181B]" />
+                <Money value={shortSummary.endBase} size="lg" className="text-ink-primary" />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">
+              <p className="text-[11px] text-ink-muted mt-1">
                 Mínimo: {formatBRL(shortSummary.minBase?.baselineBalance || 0)} em{' '}
                 {shortSummary.minBase ? formatDateBR(shortSummary.minBase.date) : '—'}
               </p>
             </div>
             <div className="sm:px-6">
-              <p className="text-xs text-[#2B5F8A] font-medium">Saldo simulado em {shortDays} dias</p>
+              <p className="text-xs text-projection font-medium">Saldo simulado em {shortDays} dias</p>
               <div className="mt-1">
-                <Money value={shortSummary.endScen} size="lg" className="text-[#2B5F8A]" />
+                <Money value={shortSummary.endScen} size="lg" className="text-projection" />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">
+              <p className="text-[11px] text-ink-muted mt-1">
                 Mínimo: {formatBRL(shortSummary.minScen?.scenarioBalance || 0)} em{' '}
                 {shortSummary.minScen ? formatDateBR(shortSummary.minScen.date) : '—'}
               </p>
             </div>
             <div className="sm:pl-6">
-              <p className="text-xs text-[#63636B]">Diferença do cenário</p>
+              <p className="inline-flex items-center gap-1 text-xs text-ink-secondary">
+                Diferença do cenário
+                <InfoTooltip metricKey="scenarioDelta" />
+              </p>
               <div className="mt-1">
                 <Money
                   value={shortSummary.delta}
                   size="lg"
                   showSign
-                  className={shortSummary.delta >= 0 ? 'text-[#1F6E52]' : 'text-[#B4433B]'}
+                  className={shortSummary.delta >= 0 ? 'text-positive' : 'text-negative'}
                 />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">Impacto líquido no caixa</p>
+              <p className="text-[11px] text-ink-muted mt-1">Impacto líquido no caixa</p>
             </div>
           </>
         ) : (
           <>
             <div className="sm:pr-6">
-              <p className="text-xs text-[#63636B]">Patrimônio base em {longMonths} meses</p>
+              <p className="text-xs text-ink-secondary">Patrimônio base em {longMonths} meses</p>
               <div className="mt-1">
-                <Money value={longSummary.endBaseNW} size="lg" className="text-[#18181B]" />
+                <Money value={longSummary.endBaseNW} size="lg" className="text-ink-primary" />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">Mantendo hábitos e aportes atuais</p>
+              <p className="text-[11px] text-ink-muted mt-1">Mantendo hábitos e aportes atuais</p>
             </div>
             <div className="sm:px-6">
-              <p className="text-xs text-[#2B5F8A] font-medium">
+              <p className="text-xs text-projection font-medium">
                 Patrimônio simulado em {longMonths} meses
               </p>
               <div className="mt-1">
-                <Money value={longSummary.endScenNW} size="lg" className="text-[#2B5F8A]" />
+                <Money value={longSummary.endScenNW} size="lg" className="text-projection" />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">
+              <p className="text-[11px] text-ink-muted mt-1">
                 Investimentos: {formatBRL(longSummary.endScenInv)}
               </p>
             </div>
             <div className="sm:pl-6">
-              <p className="text-xs text-[#63636B]">Diferença vs. base</p>
+              <p className="inline-flex items-center gap-1 text-xs text-ink-secondary">
+                Diferença vs. base
+                <InfoTooltip metricKey="scenarioDelta" />
+              </p>
               <div className="mt-1">
                 <Money
                   value={longSummary.deltaNW}
                   size="lg"
                   showSign
-                  className={longSummary.deltaNW >= 0 ? 'text-[#1F6E52]' : 'text-[#B4433B]'}
+                  className={longSummary.deltaNW >= 0 ? 'text-positive' : 'text-negative'}
                 />
               </div>
-              <p className="text-[11px] text-[#94949C] mt-1">
+              <p className="text-[11px] text-ink-muted mt-1">
                 Rendimento de {scenario.annualInvestmentReturn.toFixed(1)}% a.a.
               </p>
             </div>
@@ -370,13 +419,14 @@ export const ProjectionsView: React.FC = () => {
 
       {/* Main Chart + Parameter Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-8 rounded-2xl bg-white border border-[#EAEAE6] p-6">
-          <h2 className="text-sm font-semibold text-[#18181B]">
+        <div className="lg:col-span-8 rounded-2xl bg-surface border border-hairline p-6">
+          <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
             {mode === 'short'
               ? `Evolução do saldo diário (${shortDays} dias)`
               : `Evolução do patrimônio líquido (${longMonths} meses)`}
+            <InfoTooltip metricKey={mode === 'short' ? 'projectionShortTerm' : 'projectionLongTerm'} />
           </h2>
-          <p className="text-xs text-[#94949C] mt-0.5 mb-6">
+          <p className="text-xs text-ink-muted mt-0.5 mb-6">
             {mode === 'short'
               ? 'Linha tracejada ocre indica sua reserva mínima de segurança'
               : 'Considera inflação estimada, rendimento composto e faturas já parceladas'}
@@ -392,7 +442,7 @@ export const ProjectionsView: React.FC = () => {
                       <stop offset="100%" stopColor="#2B5F8A" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEA" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EAEAE6" vertical={false} />
                   <XAxis
                     dataKey="label"
                     stroke="#94949C"
@@ -426,12 +476,12 @@ export const ProjectionsView: React.FC = () => {
                     formatter={(v) => (v === 'baselineBalance' ? 'Cenário base' : 'Cenário simulado')}
                     wrapperStyle={{ fontSize: '12px', paddingTop: '12px' }}
                   />
-                  <ReferenceLine y={state.safetyThreshold} stroke="#C49A52" strokeDasharray="4 4" />
+                  <ReferenceLine y={state.safetyThreshold} stroke="#9A671A" strokeDasharray="4 4" />
                   <ReferenceLine y={0} stroke="#B4433B" strokeOpacity={0.4} />
                   <Area
                     type="monotone"
                     dataKey="baselineBalance"
-                    stroke="#71717A"
+                    stroke="#63636B"
                     strokeWidth={1.75}
                     fill="none"
                   />
@@ -451,7 +501,7 @@ export const ProjectionsView: React.FC = () => {
                       <stop offset="100%" stopColor="#2B5F8A" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EFEFEA" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EAEAE6" vertical={false} />
                   <XAxis
                     dataKey="label"
                     stroke="#94949C"
@@ -490,7 +540,7 @@ export const ProjectionsView: React.FC = () => {
                   <Area
                     type="monotone"
                     dataKey="baselineNetWorth"
-                    stroke="#71717A"
+                    stroke="#63636B"
                     strokeWidth={1.75}
                     fill="none"
                   />
@@ -508,17 +558,17 @@ export const ProjectionsView: React.FC = () => {
         </div>
 
         {/* Calm Parameter Controls */}
-        <div className="lg:col-span-4 rounded-2xl bg-white border border-[#EAEAE6] p-5 space-y-5">
-          <div className="border-b border-[#EFEFEA] pb-3">
-            <h3 className="text-sm font-semibold text-[#18181B]">Ajustes de simulação</h3>
-            <p className="text-[11px] text-[#94949C] mt-0.5">Arraste para testar hipóteses</p>
+        <div className="lg:col-span-4 rounded-2xl bg-surface border border-hairline p-6 space-y-5">
+          <div className="border-b border-hairline pb-3">
+            <h3 className="text-sm font-semibold text-ink-primary">Ajustes de simulação</h3>
+            <p className="text-[11px] text-ink-muted mt-0.5">Arraste para testar hipóteses</p>
           </div>
 
           <div className="space-y-4">
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#3F3F46]">Variação de renda</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
+                <span className="text-ink-secondary">Variação de renda</span>
+                <span className="font-semibold text-ink-primary tabular-nums">
                   {scenario.incomeDeltaPercent > 0 ? '+' : ''}
                   {scenario.incomeDeltaPercent}%
                 </span>
@@ -539,8 +589,8 @@ export const ProjectionsView: React.FC = () => {
 
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#3F3F46]">Redução de gastos variáveis</span>
-                <span className="font-semibold text-[#1F6E52] tabular-nums">
+                <span className="text-ink-secondary">Redução de gastos variáveis</span>
+                <span className="font-semibold text-positive tabular-nums">
                   −{scenario.variableExpenseCutPercent}%
                 </span>
               </div>
@@ -560,8 +610,8 @@ export const ProjectionsView: React.FC = () => {
 
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#3F3F46]">Aporte extra mensal</span>
-                <span className="font-semibold text-[#2B5F8A] tabular-nums">
+                <span className="text-ink-secondary">Aporte extra mensal</span>
+                <span className="font-semibold text-projection tabular-nums">
                   +{formatBRL(scenario.extraMonthlyInvestment)}
                 </span>
               </div>
@@ -581,8 +631,8 @@ export const ProjectionsView: React.FC = () => {
 
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#3F3F46]">Rendimento anual</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
+                <span className="text-ink-secondary">Rendimento anual</span>
+                <span className="font-semibold text-ink-primary tabular-nums">
                   {scenario.annualInvestmentReturn.toFixed(2)}% a.a.
                 </span>
               </div>
@@ -602,8 +652,8 @@ export const ProjectionsView: React.FC = () => {
 
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#3F3F46]">Meses sem renda (estresse)</span>
-                <span className="font-semibold text-[#B4433B] tabular-nums">
+                <span className="text-ink-secondary">Meses sem renda (estresse)</span>
+                <span className="font-semibold text-negative tabular-nums">
                   {scenario.incomePauseMonths} {scenario.incomePauseMonths === 1 ? 'mês' : 'meses'}
                 </span>
               </div>
@@ -622,41 +672,61 @@ export const ProjectionsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-[#EFEFEA] space-y-2">
-            <label className="block text-xs text-[#3F3F46]">
-              Evento único (ex: −15000 compra / +10000 bônus)
-            </label>
+          <div className="pt-3 border-t border-hairline space-y-2">
+            <p className="text-xs font-medium text-ink-primary">Evento único</p>
             <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                step={500}
-                value={scenario.oneTimeEventAmount}
-                onChange={(e) => {
-                  setActivePreset('custom');
-                  setScenario((s) => ({ ...s, oneTimeEventAmount: Number(e.target.value) || 0 }));
-                }}
-                className="px-3 py-1.5 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] tabular-nums outline-none"
-              />
-              <select
-                value={scenario.oneTimeEventMonthOffset}
-                onChange={(e) =>
-                  setScenario((s) => ({ ...s, oneTimeEventMonthOffset: Number(e.target.value) }))
-                }
-                className="px-2.5 py-1.5 rounded-lg bg-[#F8F8F6] border border-[#E5E5E0] text-xs text-[#18181B] outline-none"
-              >
-                {[1, 2, 3, 6, 12, 24].map((m) => (
-                  <option key={m} value={m}>
-                    No mês +{m}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label
+                  htmlFor="proj-event-amount"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Valor (R$)
+                </label>
+                <input
+                  id="proj-event-amount"
+                  type="number"
+                  step={500}
+                  placeholder="−15000 / +10000"
+                  value={scenario.oneTimeEventAmount}
+                  onChange={(e) => {
+                    setActivePreset('custom');
+                    setScenario((s) => ({ ...s, oneTimeEventAmount: Number(e.target.value) || 0 }));
+                  }}
+                  className="w-full px-3 py-1.5 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary placeholder-ink-muted tabular-nums outline-none transition-colors"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="proj-event-month"
+                  className="block text-[11px] font-medium text-ink-secondary mb-1"
+                >
+                  Mês do evento
+                </label>
+                <select
+                  id="proj-event-month"
+                  value={scenario.oneTimeEventMonthOffset}
+                  onChange={(e) =>
+                    setScenario((s) => ({ ...s, oneTimeEventMonthOffset: Number(e.target.value) }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-canvas border border-hairline focus:border-projection focus:bg-surface text-xs text-ink-primary outline-none transition-colors"
+                >
+                  {[1, 2, 3, 6, 12, 24].map((m) => (
+                    <option key={m} value={m}>
+                      No mês +{m}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
-          <div className="pt-3 border-t border-[#EFEFEA]">
+          <div className="pt-3 border-t border-hairline">
             <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-[#63636B]">Reserva mínima de alerta</span>
-              <span className="font-semibold text-[#9A671A] tabular-nums">
+              <span className="inline-flex items-center gap-1 text-ink-secondary">
+                Reserva mínima de alerta
+                <InfoTooltip metricKey="safetyThreshold" />
+              </span>
+              <span className="font-semibold text-warning tabular-nums">
                 {formatBRL(state.safetyThreshold)}
               </span>
             </div>
@@ -674,25 +744,25 @@ export const ProjectionsView: React.FC = () => {
       </div>
 
       {/* Traceability */}
-      <section className="rounded-2xl bg-white border border-[#EAEAE6] p-6">
-        <h3 className="text-sm font-semibold text-[#18181B] mb-4">
+      <section className="rounded-2xl bg-surface border border-hairline p-6">
+        <h3 className="text-sm font-semibold text-ink-primary mb-4">
           Próximos eventos que impactam o saldo
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {traceableDays.map((day) => (
             <div
               key={day.date}
-              className="p-3.5 rounded-xl bg-[#F8F8F6] border border-[#EFEFEA] flex items-start justify-between gap-3"
+              className="p-3.5 rounded-xl bg-canvas border border-hairline flex items-start justify-between gap-3"
             >
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-[#18181B]">{formatDateBR(day.date)}</p>
+                <p className="text-xs font-semibold text-ink-primary">{formatDateBR(day.date)}</p>
                 <div className="mt-1 space-y-0.5">
                   {day.events.map((ev, i) => (
-                    <p key={i} className="text-xs text-[#63636B] truncate">
+                    <p key={i} className="text-xs text-ink-secondary truncate">
                       {ev.description} ·{' '}
                       <span
                         className={`font-medium tabular-nums ${
-                          ev.amount >= 0 ? 'text-[#1F6E52]' : 'text-[#18181B]'
+                          ev.amount >= 0 ? 'text-positive' : 'text-ink-primary'
                         }`}
                       >
                         {ev.amount >= 0 ? '+' : '−'}
@@ -703,15 +773,15 @@ export const ProjectionsView: React.FC = () => {
                 </div>
               </div>
               <div className="text-right shrink-0">
-                <span className="text-[10px] text-[#94949C] block">Saldo após</span>
-                <span className="text-xs font-semibold text-[#18181B] tabular-nums">
-                  {formatBRL(day.scenarioBalance)}
-                </span>
+                <span className="text-[10px] text-ink-muted block">Saldo após</span>
+                <Money value={day.scenarioBalance} size="sm" className="text-ink-primary font-semibold" />
               </div>
             </div>
           ))}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 };

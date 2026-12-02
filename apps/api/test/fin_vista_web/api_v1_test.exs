@@ -265,5 +265,67 @@ defmodule FinVistaWeb.ApiV1Test do
       acc_after_4 = hd(Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"])
       assert acc_after_4["balance_cents"] == 85_000
     end
+
+    test "persists, updates, clears and validates transaction notes" do
+      {token, _} = register_and_login("notes@finvista.app")
+
+      %{"data" => categories} = Jason.decode!(json_req(:get, "/api/v1/categories", nil, token).resp_body)
+      expense_cat = Enum.find(categories, &(&1["type"] == "expense"))
+
+      %{"data" => %{"id" => acc_id}} =
+        Jason.decode!(
+          json_req(:post, "/api/v1/accounts", %{
+            name: "Conta Notas",
+            institution: "Nubank",
+            type: "checking",
+            balance_cents: 50_000
+          }, token).resp_body
+        )
+
+      create_res =
+        json_req(:post, "/api/v1/transactions", %{
+          description: "Almoço equipe",
+          amount_cents: 8_500,
+          type: "expense",
+          status: "cleared",
+          occurred_on: "2026-05-15",
+          category_id: expense_cat["id"],
+          account_id: acc_id,
+          notes: "  Reembolsável pela empresa  "
+        }, token)
+
+      assert create_res.status == 201
+      %{"data" => created} = Jason.decode!(create_res.resp_body)
+      assert created["notes"] == "Reembolsável pela empresa"
+
+      # Update notes
+      update_res =
+        json_req(:patch, "/api/v1/transactions/#{created["id"]}", %{
+          notes: "Reembolso aprovado"
+        }, token)
+
+      assert update_res.status == 200
+      assert Jason.decode!(update_res.resp_body)["data"]["notes"] == "Reembolso aprovado"
+
+      # Clear notes with whitespace
+      clear_res =
+        json_req(:patch, "/api/v1/transactions/#{created["id"]}", %{
+          notes: "   "
+        }, token)
+
+      assert clear_res.status == 200
+      assert Jason.decode!(clear_res.resp_body)["data"]["notes"] == nil
+
+      # Reject notes exceeding 500 characters
+      too_long = String.duplicate("a", 501)
+
+      invalid_res =
+        json_req(:patch, "/api/v1/transactions/#{created["id"]}", %{
+          notes: too_long
+        }, token)
+
+      assert invalid_res.status == 422
+      assert Jason.decode!(invalid_res.resp_body)["errors"]["detail"] =~ "Observação"
+    end
   end
 end

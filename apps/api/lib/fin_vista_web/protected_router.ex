@@ -9,9 +9,9 @@ defmodule FinVistaWeb.ProtectedRouter do
   alias FinVista.Finance.CSVImporter
   alias FinVistaWeb.JSON
 
-  plug FinVistaWeb.Plugs.Authenticate
-  plug :match
-  plug :dispatch
+  plug(FinVistaWeb.Plugs.Authenticate)
+  plug(:match)
+  plug(:dispatch)
 
   get "/auth/me" do
     JSON.send_json(conn, 200, %{data: JSON.user(conn.assigns.current_user)})
@@ -142,6 +142,26 @@ defmodule FinVistaWeb.ProtectedRouter do
     end
   end
 
+  # ---- CREDIT CARD BILL PAYMENTS ----
+  get "/card_bill_payments" do
+    payments = Finance.list_card_bill_payments(conn.assigns.current_user.id, conn.query_params)
+    JSON.send_json(conn, 200, %{data: Enum.map(payments, &JSON.card_bill_payment/1)})
+  end
+
+  post "/credit_cards/:id/bill_payments" do
+    case Finance.pay_credit_card_bill(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, payment} -> JSON.send_json(conn, 201, %{data: JSON.card_bill_payment(payment)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/card_bill_payments/:id" do
+    case Finance.delete_card_bill_payment(conn.assigns.current_user.id, id) do
+      {:ok, :deleted} -> send_resp(conn, 204, "")
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
   # ---- TRANSACTIONS, INSTALLMENTS & CSV IMPORT (FV-006 / FV-007 / FV-009) ----
   post "/transactions/import" do
     account_id = conn.body_params["account_id"] || ""
@@ -205,6 +225,42 @@ defmodule FinVistaWeb.ProtectedRouter do
     JSON.send_json(conn, 200, %{data: Enum.map(rules, &JSON.recurring_rule/1)})
   end
 
+  post "/recurring_rules/materialize" do
+    case Planning.materialize_recurring_rules(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, result} ->
+        JSON.send_json(conn, 200, %{
+          data: %{
+            month: result.month,
+            created: result.created,
+            skipped: result.skipped,
+            transactions: Enum.map(result.transactions, &JSON.transaction/1)
+          }
+        })
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
+    end
+  end
+
+  post "/recurring_rules/:id/materialize" do
+    params = Map.put(conn.body_params, "rule_id", id)
+
+    case Planning.materialize_recurring_rules(conn.assigns.current_user.id, params) do
+      {:ok, result} ->
+        JSON.send_json(conn, 200, %{
+          data: %{
+            month: result.month,
+            created: result.created,
+            skipped: result.skipped,
+            transactions: Enum.map(result.transactions, &JSON.transaction/1)
+          }
+        })
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
+    end
+  end
+
   post "/recurring_rules" do
     case Planning.create_recurring_rule(conn.assigns.current_user.id, conn.body_params) do
       {:ok, rule} -> JSON.send_json(conn, 201, %{data: JSON.recurring_rule(rule)})
@@ -221,6 +277,57 @@ defmodule FinVistaWeb.ProtectedRouter do
 
   delete "/recurring_rules/:id" do
     case Planning.delete_recurring_rule(conn.assigns.current_user.id, id) do
+      {:ok, _} -> send_resp(conn, 204, "")
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
+  # ---- RECURRING RULE AMOUNT CHANGES (FV-020) ----
+  get "/recurring_rules/:id/amount_changes" do
+    case Planning.list_recurring_rule_amount_changes(conn.assigns.current_user.id, id) do
+      {:ok, changes} ->
+        JSON.send_json(conn, 200, %{data: Enum.map(changes, &JSON.recurring_rule_amount_change/1)})
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
+    end
+  end
+
+  post "/recurring_rules/:id/amount_changes" do
+    case Planning.create_recurring_rule_amount_change(
+           conn.assigns.current_user.id,
+           id,
+           conn.body_params
+         ) do
+      {:ok, change} ->
+        JSON.send_json(conn, 201, %{data: JSON.recurring_rule_amount_change(change)})
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
+    end
+  end
+
+  patch "/recurring_rules/:id/amount_changes/:change_id" do
+    case Planning.update_recurring_rule_amount_change(
+           conn.assigns.current_user.id,
+           id,
+           change_id,
+           conn.body_params
+         ) do
+      {:ok, change} ->
+        JSON.send_json(conn, 200, %{data: JSON.recurring_rule_amount_change(change)})
+
+      {:error, reason} ->
+        JSON.send_error(conn, reason)
+    end
+  end
+
+  delete "/recurring_rules/:id/amount_changes/:change_id" do
+    case Planning.delete_recurring_rule_amount_change(
+           conn.assigns.current_user.id,
+           id,
+           change_id
+         ) do
       {:ok, _} -> send_resp(conn, 204, "")
       {:error, reason} -> JSON.send_error(conn, reason)
     end
@@ -278,6 +385,13 @@ defmodule FinVistaWeb.ProtectedRouter do
       )
 
     JSON.send_json(conn, 200, %{data: result})
+  end
+
+  post "/projections/preview-purchase" do
+    case Projections.preview_purchase(conn.assigns.current_user.id, conn.body_params) do
+      {:ok, result} -> JSON.send_json(conn, 200, %{data: result})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
   end
 
   get "/scenarios" do

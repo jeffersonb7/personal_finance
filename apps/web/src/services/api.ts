@@ -2,8 +2,10 @@ import {
   Account,
   Category,
   CreditCard,
+  CreditCardBillPayment,
   FinanceState,
   FinancialGoal,
+  PurchaseSimulationInput,
   RecurringRule,
   ScenarioConfig,
   Transaction,
@@ -124,15 +126,17 @@ export const api = {
   },
 
   async fetchFullState(user: AuthUser): Promise<{ state: FinanceState; scenarios: ScenarioConfig[] }> {
-    const [catsRes, accsRes, cardsRes, txsRes, rulesRes, goalsRes, scensRes] = await Promise.all([
-      request<{ data: any[] }>('/categories'),
-      request<{ data: any[] }>('/accounts'),
-      request<{ data: any[] }>('/credit_cards'),
-      request<{ data: any[] }>('/transactions'),
-      request<{ data: any[] }>('/recurring_rules'),
-      request<{ data: any[] }>('/goals'),
-      request<{ data: any[] }>('/scenarios'),
-    ]);
+    const [catsRes, accsRes, cardsRes, billPaymentsRes, txsRes, rulesRes, goalsRes, scensRes] =
+      await Promise.all([
+        request<{ data: any[] }>('/categories'),
+        request<{ data: any[] }>('/accounts'),
+        request<{ data: any[] }>('/credit_cards'),
+        request<{ data: any[] }>('/card_bill_payments'),
+        request<{ data: any[] }>('/transactions'),
+        request<{ data: any[] }>('/recurring_rules'),
+        request<{ data: any[] }>('/goals'),
+        request<{ data: any[] }>('/scenarios'),
+      ]);
 
     const categories: Category[] = catsRes.data.map((c) => ({
       id: c.id,
@@ -167,6 +171,16 @@ export const api = {
       defaultAccountId: c.default_payment_account_id || accounts[0]?.id || '',
     }));
 
+    const cardBillPayments: CreditCardBillPayment[] = billPaymentsRes.data.map((p) => ({
+      id: p.id,
+      creditCardId: p.credit_card_id,
+      accountId: p.account_id,
+      billingMonth: p.billing_month,
+      amount: fromCents(p.amount_cents),
+      paidOn: p.paid_on,
+      notes: p.notes || undefined,
+    }));
+
     const transactions: Transaction[] = txsRes.data.map((t) => ({
       id: t.id,
       description: t.description,
@@ -182,6 +196,7 @@ export const api = {
       installmentGroupId: t.installment_group_id || undefined,
       installmentNumber: t.installment_number || undefined,
       totalInstallments: t.total_installments || undefined,
+      recurringRuleId: t.recurring_rule_id || undefined,
       notes: t.notes || undefined,
       tags: t.tags || [],
     }));
@@ -200,6 +215,15 @@ export const api = {
       endDate: r.end_date || undefined,
       active: r.active,
       isFixed: r.is_fixed,
+      amountChanges: Array.isArray(r.amount_changes)
+        ? r.amount_changes.map((c: any) => ({
+            id: c.id,
+            recurringRuleId: c.recurring_rule_id,
+            amount: fromCents(c.amount_cents),
+            effectiveFrom: c.effective_from,
+            note: c.note || undefined,
+          }))
+        : [],
     }));
 
     const goals: FinancialGoal[] = goalsRes.data.map((g) => ({
@@ -232,6 +256,7 @@ export const api = {
       state: {
         accounts,
         creditCards,
+        cardBillPayments,
         categories,
         transactions,
         recurringRules,
@@ -257,10 +282,33 @@ export const api = {
     });
   },
 
-  updateAccountBalance(id: string, balance: number) {
+  updateAccountBalance(id: string, balance: number, annualYieldRate?: number) {
+    const payload: Record<string, unknown> = { balance_cents: toCents(balance) };
+    if (annualYieldRate !== undefined) {
+      payload.annual_yield_bps = Math.max(0, Math.round(annualYieldRate * 100));
+    }
     return request(`/accounts/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ balance_cents: toCents(balance) }),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateAccount(id: string, acc: Partial<Omit<Account, 'id'>>) {
+    const payload: Record<string, unknown> = {};
+    if (acc.name !== undefined) payload.name = acc.name;
+    if (acc.institution !== undefined) payload.institution = acc.institution;
+    if (acc.type !== undefined) payload.type = acc.type;
+    if (acc.balance !== undefined) payload.balance_cents = toCents(acc.balance);
+    if (acc.annualYieldRate !== undefined) {
+      payload.annual_yield_bps = Math.max(0, Math.round(acc.annualYieldRate * 100));
+    }
+    if (acc.includeInLiquidity !== undefined) {
+      payload.include_in_liquidity = acc.includeInLiquidity;
+    }
+    if (acc.color !== undefined) payload.color = acc.color;
+    return request(`/accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
   },
 
@@ -284,8 +332,50 @@ export const api = {
     });
   },
 
+  updateCreditCard(id: string, card: Partial<Omit<CreditCard, 'id'>>) {
+    const payload: Record<string, unknown> = {};
+    if (card.name !== undefined) payload.name = card.name;
+    if (card.institution !== undefined) payload.institution = card.institution;
+    if (card.brand !== undefined) payload.brand = card.brand;
+    if (card.limit !== undefined) payload.limit_cents = toCents(card.limit);
+    if (card.closingDay !== undefined) payload.closing_day = card.closingDay;
+    if (card.dueDay !== undefined) payload.due_day = card.dueDay;
+    if (card.color !== undefined) payload.color = card.color;
+    if (card.defaultAccountId !== undefined) {
+      payload.default_payment_account_id = card.defaultAccountId || null;
+    }
+    return request(`/credit_cards/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   archiveCreditCard(id: string) {
     return request(`/credit_cards/${id}`, { method: 'DELETE' });
+  },
+
+  payCreditCardBill(input: {
+    creditCardId: string;
+    accountId: string;
+    billingMonth: string;
+    amount: number;
+    paidOn: string;
+    notes?: string;
+  }) {
+    return request(`/credit_cards/${input.creditCardId}/bill_payments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        account_id: input.accountId,
+        billing_month: input.billingMonth,
+        amount_cents: toCents(input.amount),
+        paid_on: input.paidOn,
+        notes: input.notes?.trim() || null,
+      }),
+    });
+  },
+
+  deleteCardBillPayment(paymentId: string) {
+    return request(`/card_bill_payments/${paymentId}`, { method: 'DELETE' });
   },
 
   createTransaction(input: {
@@ -314,7 +404,7 @@ export const api = {
         credit_card_id: input.creditCardId || null,
         status: input.status,
         total_installments: input.installments && input.installments > 1 ? input.installments : undefined,
-        notes: input.notes,
+        notes: input.notes?.trim() || null,
       }),
     });
   },
@@ -323,6 +413,38 @@ export const api = {
     return request(`/transactions/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
+    });
+  },
+
+  updateTransaction(
+    id: string,
+    input: {
+      description: string;
+      amount: number;
+      type: Transaction['type'];
+      date: string;
+      categoryId: string;
+      accountId?: string;
+      creditCardId?: string;
+      billingMonth?: string | null;
+      status: Transaction['status'];
+      notes?: string;
+    }
+  ) {
+    return request(`/transactions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        description: input.description,
+        amount_cents: toCents(input.amount),
+        type: input.type,
+        occurred_on: input.date,
+        category_id: input.categoryId,
+        account_id: input.accountId || null,
+        credit_card_id: input.creditCardId || null,
+        billing_month: input.creditCardId ? input.billingMonth || input.date.slice(0, 7) : null,
+        status: input.status,
+        notes: input.notes?.trim() || null,
+      }),
     });
   },
 
@@ -398,6 +520,55 @@ export const api = {
     return request(`/recurring_rules/${id}`, { method: 'DELETE' });
   },
 
+  createRecurringRuleAmountChange(
+    ruleId: string,
+    input: { amount: number; effectiveFrom: string; note?: string }
+  ) {
+    return request(`/recurring_rules/${ruleId}/amount_changes`, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount_cents: toCents(input.amount),
+        effective_from: input.effectiveFrom,
+        note: input.note?.trim() || null,
+      }),
+    });
+  },
+
+  updateRecurringRuleAmountChange(
+    ruleId: string,
+    changeId: string,
+    input: { amount?: number; effectiveFrom?: string; note?: string }
+  ) {
+    const payload: Record<string, unknown> = {};
+    if (input.amount !== undefined) payload.amount_cents = toCents(input.amount);
+    if (input.effectiveFrom !== undefined) payload.effective_from = input.effectiveFrom;
+    if (input.note !== undefined) payload.note = input.note.trim() || null;
+    return request(`/recurring_rules/${ruleId}/amount_changes/${changeId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteRecurringRuleAmountChange(ruleId: string, changeId: string) {
+    return request(`/recurring_rules/${ruleId}/amount_changes/${changeId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  materializeRecurringRules(
+    month: string,
+    ruleId?: string,
+    status: Transaction['status'] = 'cleared'
+  ) {
+    const path = ruleId
+      ? `/recurring_rules/${ruleId}/materialize`
+      : '/recurring_rules/materialize';
+    return request<{ data: { month: string; created: number; skipped: number } }>(path, {
+      method: 'POST',
+      body: JSON.stringify({ month, status }),
+    });
+  },
+
   createGoal(goal: Omit<FinancialGoal, 'id'>) {
     return request('/goals', {
       method: 'POST',
@@ -444,5 +615,21 @@ export const api = {
 
   deleteScenario(id: string) {
     return request(`/scenarios/${id}`, { method: 'DELETE' });
+  },
+
+  previewPurchase(input: PurchaseSimulationInput) {
+    return request<{ data: Record<string, unknown> }>('/projections/preview-purchase', {
+      method: 'POST',
+      body: JSON.stringify({
+        description: input.description,
+        amount_cents: toCents(input.amount),
+        purchase_date: input.purchaseDate,
+        payment_method: input.paymentMethod,
+        account_id: input.paymentMethod === 'account' ? input.accountId || null : null,
+        credit_card_id: input.paymentMethod === 'credit_card' ? input.creditCardId || null : null,
+        installments: input.paymentMethod === 'credit_card' ? input.installments : 1,
+        months: input.months,
+      }),
+    });
   },
 };

@@ -27,6 +27,28 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
 
 const INCOME_KEYWORDS = ['salário', 'salario', 'freela', 'freelance', 'recebi', 'recebido', 'rendimento', 'dividendo', 'bônus', 'bonus', 'reembolso', '+'];
 
+const BENEFIT_PHRASES = [
+  'vale alimentação',
+  'vale alimentacao',
+  'vale refeição',
+  'vale refeicao',
+  'cartão alimentação',
+  'cartao alimentacao',
+  'cartão refeição',
+  'cartao refeicao',
+  'benefício',
+  'beneficio',
+  'alelo',
+  'ticket',
+  'sodexo',
+  'pluxee',
+  'flash',
+  'caju',
+  'swile',
+];
+
+const BENEFIT_REGEX = /\b(va|vr|vale)\b/i;
+
 /**
  * Parses natural Brazilian Portuguese quick entries like:
  * - "Mercado 185,50 nubank"
@@ -81,32 +103,49 @@ export function parseQuickEntry(
     type = 'income';
   }
 
-  // 4. Match credit card or bank account
+  // 4. Match benefit card (VA/VR), credit card, or bank account
   let creditCardId: string | undefined;
   let accountId: string | undefined;
 
-  for (const card of creditCards) {
-    if (lower.includes(card.name.toLowerCase()) || lower.includes(card.institution.toLowerCase())) {
-      if (lower.includes('cartão') || lower.includes('cartao') || lower.includes('crédito') || lower.includes('credito') || installments > 1) {
-        creditCardId = card.id;
-        break;
-      }
-    }
+  const benefitAccounts = accounts.filter((a) => a.type === 'benefit');
+  const mentionsBenefit =
+    BENEFIT_PHRASES.some((kw) => lower.includes(kw)) ||
+    BENEFIT_REGEX.test(lower) ||
+    benefitAccounts.some(
+      (a) => lower.includes(a.name.toLowerCase()) || lower.includes(a.institution.toLowerCase())
+    );
+
+  if (mentionsBenefit && benefitAccounts.length > 0 && installments === 1) {
+    const matchedBenefit = benefitAccounts.find(
+      (a) => lower.includes(a.name.toLowerCase()) || lower.includes(a.institution.toLowerCase())
+    );
+    accountId = matchedBenefit?.id || benefitAccounts[0].id;
   }
 
-  if (!creditCardId && (lower.includes('cartão') || lower.includes('cartao') || lower.includes('crédito') || lower.includes('credito') || installments > 1)) {
-    creditCardId = creditCards[0]?.id;
-  }
-
-  if (!creditCardId) {
-    for (const acc of accounts) {
-      if (lower.includes(acc.name.toLowerCase()) || lower.includes(acc.institution.toLowerCase())) {
-        accountId = acc.id;
-        break;
+  if (!accountId) {
+    for (const card of creditCards) {
+      if (lower.includes(card.name.toLowerCase()) || lower.includes(card.institution.toLowerCase())) {
+        if (lower.includes('cartão') || lower.includes('cartao') || lower.includes('crédito') || lower.includes('credito') || installments > 1) {
+          creditCardId = card.id;
+          break;
+        }
       }
     }
-    if (!accountId) {
-      accountId = accounts.find((a) => a.type === 'checking')?.id || accounts[0]?.id;
+
+    if (!creditCardId && (lower.includes('cartão') || lower.includes('cartao') || lower.includes('crédito') || lower.includes('credito') || installments > 1)) {
+      creditCardId = creditCards[0]?.id;
+    }
+
+    if (!creditCardId) {
+      for (const acc of accounts) {
+        if (lower.includes(acc.name.toLowerCase()) || lower.includes(acc.institution.toLowerCase())) {
+          accountId = acc.id;
+          break;
+        }
+      }
+      if (!accountId) {
+        accountId = accounts.find((a) => a.type === 'checking')?.id || accounts[0]?.id;
+      }
     }
   }
 
@@ -133,7 +172,10 @@ export function parseQuickEntry(
     description = description.replace(amountMatches[0], ' ');
   }
   description = description
-    .replace(/\b(cartão|cartao|crédito|credito|débito|debito|pix)\b/gi, '')
+    .replace(
+      /\b(cartão alimentação|cartao alimentacao|cartão refeição|cartao refeicao|vale alimentação|vale alimentacao|vale refeição|vale refeicao|va|vr|cartão|cartao|crédito|credito|débito|debito|pix)\b/gi,
+      ''
+    )
     .replace(/\s+/g, ' ')
     .trim();
 

@@ -6,7 +6,18 @@ defmodule FinVistaWeb.JSON do
   import Plug.Conn
   require Logger
   alias FinVista.Accounts.User
-  alias FinVista.Finance.{Account, Category, CreditCard, InstallmentGroup, RecurringRule, Transaction}
+
+  alias FinVista.Finance.{
+    Account,
+    Category,
+    CreditCard,
+    CreditCardBillPayment,
+    InstallmentGroup,
+    RecurringRule,
+    RecurringRuleAmountChange,
+    Transaction
+  }
+
   alias FinVista.Planning.FinancialGoal
   alias FinVista.Projections.{BalanceSnapshot, Scenario}
 
@@ -28,6 +39,15 @@ defmodule FinVistaWeb.JSON do
     send_json(conn, 422, %{
       errors: %{detail: "Parâmetros de parcelamento inválidos (parcelas 2..48, valor > 0)"}
     })
+  end
+
+  def send_error(conn, {:validation, fields}) when is_map(fields) do
+    detail =
+      fields
+      |> Enum.map(fn {field, msgs} -> "#{translate_field(field)}: #{Enum.join(msgs, ", ")}" end)
+      |> Enum.join(" · ")
+
+    send_json(conn, 422, %{errors: %{detail: detail, fields: fields}})
   end
 
   def send_error(conn, %Ecto.Changeset{} = changeset) do
@@ -79,7 +99,20 @@ defmodule FinVistaWeb.JSON do
   defp translate_field(:limit_cents), do: "Limite"
   defp translate_field(:closing_day), do: "Dia de fechamento"
   defp translate_field(:due_day), do: "Dia de vencimento"
-  defp translate_field(other), do: other |> Atom.to_string() |> String.replace("_", " ") |> String.capitalize()
+  defp translate_field(:effective_from), do: "Vigência"
+  defp translate_field(:note), do: "Observação"
+  defp translate_field(:notes), do: "Observação"
+  defp translate_field(:installments), do: "Parcelas"
+  defp translate_field(:payment_method), do: "Forma de pagamento"
+  defp translate_field(:account_id), do: "Conta bancária"
+  defp translate_field(:credit_card_id), do: "Cartão de crédito"
+  defp translate_field(:purchase_date), do: "Data da compra"
+  defp translate_field(:months), do: "Horizonte"
+  defp translate_field(:billing_month), do: "Mês da fatura"
+  defp translate_field(:paid_on), do: "Data do pagamento"
+
+  defp translate_field(other),
+    do: other |> Atom.to_string() |> String.replace("_", " ") |> String.capitalize()
 
   def user(%User{} = u) do
     %{
@@ -126,7 +159,7 @@ defmodule FinVistaWeb.JSON do
         available_limit_cents: avail,
         current_bill_cents: current_bill,
         upcoming_bills: upcoming
-      }) do
+      } = summary) do
     %{
       id: c.id,
       name: c.name,
@@ -141,7 +174,22 @@ defmodule FinVistaWeb.JSON do
       used_limit_cents: used,
       available_limit_cents: avail,
       current_bill_cents: current_bill,
+      current_bill_paid_cents: Map.get(summary, :current_bill_paid_cents, 0),
+      current_bill_remaining_cents: Map.get(summary, :current_bill_remaining_cents, current_bill),
       upcoming_bills: upcoming
+    }
+  end
+
+  def card_bill_payment(%CreditCardBillPayment{} = p) do
+    %{
+      id: p.id,
+      credit_card_id: p.credit_card_id,
+      account_id: p.account_id,
+      billing_month: p.billing_month,
+      amount_cents: p.amount_cents,
+      paid_on: p.paid_on,
+      notes: p.notes,
+      inserted_at: p.inserted_at
     }
   end
 
@@ -193,12 +241,19 @@ defmodule FinVistaWeb.JSON do
       installment_group_id: t.installment_group_id,
       installment_number: t.installment_number,
       total_installments: total_installments,
+      recurring_rule_id: t.recurring_rule_id,
       notes: t.notes,
       tags: t.tags
     }
   end
 
   def recurring_rule(%RecurringRule{} = r) do
+    changes =
+      case r.amount_changes do
+        list when is_list(list) -> Enum.map(list, &recurring_rule_amount_change/1)
+        _ -> []
+      end
+
     %{
       id: r.id,
       description: r.description,
@@ -212,7 +267,18 @@ defmodule FinVistaWeb.JSON do
       active: r.active,
       category_id: r.category_id,
       account_id: r.account_id,
-      credit_card_id: r.credit_card_id
+      credit_card_id: r.credit_card_id,
+      amount_changes: changes
+    }
+  end
+
+  def recurring_rule_amount_change(%RecurringRuleAmountChange{} = c) do
+    %{
+      id: c.id,
+      recurring_rule_id: c.recurring_rule_id,
+      amount_cents: c.amount_cents,
+      effective_from: c.effective_from,
+      note: c.note
     }
   end
 

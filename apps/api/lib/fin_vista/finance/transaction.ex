@@ -49,6 +49,8 @@ defmodule FinVista.Finance.Transaction do
       :tags
     ])
     |> validate_required([:user_id, :category_id, :description, :amount_cents, :type, :occurred_on])
+    |> normalize_notes()
+    |> validate_length(:notes, max: 500)
     |> validate_inclusion(:type, @types)
     |> validate_inclusion(:status, @statuses)
     |> validate_number(:amount_cents, greater_than: 0)
@@ -58,5 +60,18 @@ defmodule FinVista.Finance.Transaction do
     |> foreign_key_constraint(:category_id)
     |> foreign_key_constraint(:account_id)
     |> foreign_key_constraint(:credit_card_id)
+  end
+
+  defp normalize_notes(changeset) do
+    case get_change(changeset, :notes) do
+      notes when is_binary(notes) ->
+        case String.trim(notes) do
+          "" -> put_change(changeset, :notes, nil)
+          trimmed -> put_change(changeset, :notes, trimmed)
+        end
+
+      _ ->
+        changeset
+    end
   end
 end
