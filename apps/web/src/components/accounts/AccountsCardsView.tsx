@@ -39,6 +39,7 @@ import { Money } from '../ui/Money';
 import { CardBillsCarousel } from './CardBillsCarousel';
 import { CardBillDetailModal } from './CardBillDetailModal';
 import { getCardPaidBillDivergences } from '../../engine/billReconciliation';
+import { CARD_TIMELINE_PALETTE } from '../../engine/cardTimeline';
 
 const CDI_ANNUAL_REF = 14.15;
 
@@ -281,6 +282,13 @@ export const AccountsCardsView: React.FC = () => {
     e.preventDefault();
     const lim = parseFloat(cardLimit.replace(',', '.')) || 5000;
     if (!cardName.trim()) return;
+    const usedCardColors = new Set(
+      state.creditCards.map((c) => c.color?.trim().toUpperCase()).filter(Boolean)
+    );
+    const nextCardColor =
+      CARD_TIMELINE_PALETTE.find((color) => !usedCardColors.has(color.toUpperCase())) ??
+      CARD_TIMELINE_PALETTE[state.creditCards.length % CARD_TIMELINE_PALETTE.length];
+
     addCreditCard({
       name: cardName.trim(),
       institution: cardInst.trim() || 'Banco',
@@ -288,7 +296,7 @@ export const AccountsCardsView: React.FC = () => {
       limit: lim,
       closingDay: Math.min(31, Math.max(1, parseInt(cardClosing, 10) || 20)),
       dueDay: Math.min(31, Math.max(1, parseInt(cardDue, 10) || 1)),
-      color: '#2B5F8A',
+      color: nextCardColor,
       defaultAccountId: state.accounts[0]?.id || '',
     });
     setCardName('');

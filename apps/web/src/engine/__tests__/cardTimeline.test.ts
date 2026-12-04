@@ -301,4 +301,19 @@ describe('computeCardSpendingTimeline', () => {
     expect(aug.byCard[cardA.id]).toBe(34.9);
     expect(aug.total).toBe(100.8);
   });
+
+  it('assigns distinct fallback colors when multiple cards share the same default color', () => {
+    const dupCard1: CreditCard = { ...cardA, id: 'dup_1', color: '#2B5F8A' };
+    const dupCard2: CreditCard = { ...cardB, id: 'dup_2', color: '#2B5F8A' };
+    const dupCard3: CreditCard = { ...cardA, id: 'dup_3', name: 'Inter Black', color: '#2b5f8a' };
+
+    const result = computeCardSpendingTimeline(
+      makeBaseState({ creditCards: [dupCard1, dupCard2, dupCard3] }),
+      { pastMonths: 0, futureMonths: 0, referenceDate: new Date(2026, 5, 15) }
+    );
+
+    const colors = result.cards.map((c) => c.color.toUpperCase());
+    expect(colors[0]).toBe('#2B5F8A');
+    expect(new Set(colors).size).toBe(3);
+  });
 });

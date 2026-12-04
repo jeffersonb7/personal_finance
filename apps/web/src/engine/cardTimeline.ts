@@ -46,6 +46,49 @@ export interface CardSpendingTimelineResult {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+export const CARD_TIMELINE_PALETTE = [
+  '#2B5F8A', // Slate Blue
+  '#1F6E52', // Deep Emerald
+  '#9A671A', // Warm Amber
+  '#6D4C91', // Muted Violet
+  '#B84A39', // Terracotta
+  '#2C7A7B', // Calm Teal
+  '#475569', // Cool Slate
+  '#8B5E3C', // Warm Bronze
+] as const;
+
+function resolveDistinctCardColors(creditCards: CreditCard[]): Map<string, string> {
+  const assigned = new Map<string, string>();
+  const usedColors = new Set<string>();
+  let paletteIdx = 0;
+
+  for (const card of creditCards) {
+    const normalized = card.color?.trim().toUpperCase();
+    if (normalized && !usedColors.has(normalized)) {
+      assigned.set(card.id, card.color.trim());
+      usedColors.add(normalized);
+      continue;
+    }
+
+    // Pick next unused color from palette when card.color is missing or collides with another card
+    let chosen: string | undefined;
+    for (let i = 0; i < CARD_TIMELINE_PALETTE.length; i++) {
+      const candidate = CARD_TIMELINE_PALETTE[(paletteIdx + i) % CARD_TIMELINE_PALETTE.length];
+      if (!usedColors.has(candidate.toUpperCase())) {
+        chosen = candidate;
+        paletteIdx = (paletteIdx + i + 1) % CARD_TIMELINE_PALETTE.length;
+        break;
+      }
+    }
+
+    const finalColor = chosen ?? CARD_TIMELINE_PALETTE[paletteIdx++ % CARD_TIMELINE_PALETTE.length];
+    assigned.set(card.id, finalColor);
+    usedColors.add(finalColor.toUpperCase());
+  }
+
+  return assigned;
+}
+
 function clampDayToMonthISO(monthKey: string, dayOfMonth: number): string {
   const [yStr, mStr] = monthKey.split('-');
   const year = parseInt(yStr, 10);
@@ -161,11 +204,12 @@ export function computeCardSpendingTimeline(
   const windowMonthSet = new Set(monthKeys);
   const windowEndMonth = monthKeys[monthKeys.length - 1];
 
+  const resolvedColors = resolveDistinctCardColors(state.creditCards);
   const cards: CardTimelineSeriesItem[] = state.creditCards.map((card) => ({
     id: card.id,
     name: card.name,
     institution: card.institution,
-    color: card.color || '#2B5F8A',
+    color: resolvedColors.get(card.id) || '#2B5F8A',
   }));
 
   // Index recurring rules already materialized into card transactions per billingMonth
