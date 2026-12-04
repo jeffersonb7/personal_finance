@@ -449,6 +449,113 @@ defmodule FinVista.Finance do
     end
   end
 
+  def update_card_bill_payment(user_id, payment_id, attrs) do
+    params = stringify_keys(attrs)
+
+    case get_card_bill_payment(user_id, payment_id) do
+      nil ->
+        {:error, :not_found}
+
+      %CreditCardBillPayment{} = payment ->
+        new_amount_cents = parse_int(params["amount_cents"])
+
+        cond do
+          is_nil(new_amount_cents) or new_amount_cents < 0 ->
+            {:error,
+             {:validation, %{amount_cents: ["deve ser maior ou igual a zero"]}}}
+
+          new_amount_cents == 0 ->
+            delete_card_bill_payment(user_id, payment_id)
+
+          true ->
+            update_attrs =
+              %{
+                "amount_cents" => new_amount_cents
+              }
+              |> maybe_put_param(params, "paid_on")
+              |> maybe_put_param(params, "notes")
+
+            changeset = CreditCardBillPayment.changeset(payment, update_attrs)
+
+            if changeset.valid? do
+              delta_cents = new_amount_cents - payment.amount_cents
+
+              Multi.new()
+              |> Multi.update(:payment, changeset)
+              |> Multi.run(:adjust_account, fn repo, %{payment: updated_payment} ->
+                if delta_cents == 0 do
+                  {:ok, :unchanged}
+                else
+                  {count, _} =
+                    repo.update_all(
+                      from(a in Account,
+                        where: a.id == ^updated_payment.account_id and a.user_id == ^user_id
+                      ),
+                      inc: [balance_cents: -delta_cents]
+                    )
+
+                  if count == 1, do: {:ok, :adjusted}, else: {:error, :account_not_found}
+                end
+              end)
+              |> Multi.run(:clear_bill_transactions, fn repo, %{payment: updated_payment} ->
+                total_bill_cents =
+                  repo.one(
+                    from t in Transaction,
+                      where:
+                        t.user_id == ^user_id and
+                          t.credit_card_id == ^updated_payment.credit_card_id and
+                          t.type == "expense" and
+                          t.billing_month == ^updated_payment.billing_month,
+                      select: coalesce(sum(t.amount_cents), 0)
+                  )
+                  |> to_int()
+
+                total_paid_cents =
+                  repo.one(
+                    from p in CreditCardBillPayment,
+                      where:
+                        p.user_id == ^user_id and
+                          p.credit_card_id == ^updated_payment.credit_card_id and
+                          p.billing_month == ^updated_payment.billing_month,
+                      select: coalesce(sum(p.amount_cents), 0)
+                  )
+                  |> to_int()
+
+                if total_bill_cents > 0 and total_paid_cents >= total_bill_cents do
+                  {updated, _} =
+                    repo.update_all(
+                      from(t in Transaction,
+                        where:
+                          t.user_id == ^user_id and
+                            t.credit_card_id == ^updated_payment.credit_card_id and
+                            t.billing_month == ^updated_payment.billing_month and
+                            t.status == "pending"
+                      ),
+                      set: [status: "cleared"]
+                    )
+
+                  {:ok, updated}
+                else
+                  {:ok, 0}
+                end
+              end)
+              |> Repo.transaction()
+              |> case do
+                {:ok, %{payment: updated_payment}} -> {:ok, updated_payment}
+                {:error, :payment, cs, _} -> {:error, cs}
+                {:error, _step, reason, _} -> {:error, reason}
+              end
+            else
+              {:error, changeset}
+            end
+        end
+    end
+  end
+
+  defp maybe_put_param(map, params, key) do
+    if Map.has_key?(params, key), do: Map.put(map, key, params[key]), else: map
+  end
+
   def delete_card_bill_payment(user_id, payment_id) do
     case get_card_bill_payment(user_id, payment_id) do
       nil ->

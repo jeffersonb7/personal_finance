@@ -3,11 +3,13 @@ import { createSeedState } from '../../data/seed';
 import { computeBillingMonth } from '../formatters';
 import { parseQuickEntry } from '../quickParser';
 import {
+  computeCashCommitmentBreakdown,
   computeFinancialSummary,
   DEFAULT_SCENARIO,
   generateLongTermProjection,
   generateShortTermProjection,
   getCardBillLifecycle,
+  getCardBillMonths,
   getCardBillPaidForMonth,
   getCardBillRemainingForMonth,
   getCardBillStatus,
@@ -257,5 +259,170 @@ describe('FinVista Financial Engine', () => {
     // Partial & paid override closed/overdue
     expect(getCardBillLifecycle(nubank, '2026-12', 381.48, 100, new Date(2026, 11, 6)).status).toBe('partial');
     expect(getCardBillLifecycle(nubank, '2026-12', 381.48, 381.48, new Date(2026, 11, 6)).status).toBe('paid');
+  });
+
+  it('reconciles checking balance against open card bills, pending expenses, and unmaterialized recurring rules without double-counting', () => {
+    const seed = createSeedState();
+    const checking = { ...seed.accounts[0], id: 'acc_check', type: 'checking' as const, balance: 4027.51, includeInLiquidity: true };
+    const savings = { ...seed.accounts[0], id: 'acc_sav', type: 'savings' as const, balance: 1000, includeInLiquidity: false };
+    const card = { ...seed.creditCards[0], id: 'card_inter', name: 'Inter', closingDay: 30, dueDay: 7 };
+
+    const state = {
+      ...seed,
+      accounts: [checking, savings],
+      creditCards: [card],
+      cardBillPayments: [],
+      recurringRules: [
+        {
+          id: 'rec_gym',
+          description: 'Gympass',
+          amount: 149.99,
+          type: 'expense' as const,
+          categoryId: 'cat_health',
+          accountId: checking.id,
+          frequency: 'monthly' as const,
+          dayOfMonth: 9,
+          startDate: '2026-01-01',
+          active: true,
+          isFixed: true,
+        },
+        {
+          id: 'rec_rent',
+          description: 'Aluguel',
+          amount: 900,
+          type: 'expense' as const,
+          categoryId: 'cat_housing',
+          accountId: checking.id,
+          frequency: 'monthly' as const,
+          dayOfMonth: 10,
+          startDate: '2026-01-01',
+          active: true,
+          isFixed: true,
+        },
+        {
+          id: 'rec_disney',
+          description: 'Disney Plus',
+          amount: 29.9,
+          type: 'expense' as const,
+          categoryId: 'cat_leisure',
+          accountId: checking.id,
+          frequency: 'monthly' as const,
+          dayOfMonth: 28,
+          startDate: '2026-01-01',
+          active: true,
+          isFixed: true,
+        },
+      ],
+      transactions: [
+        // Open card bill in 2026-12
+        {
+          id: 'tx_bill',
+          description: 'Compras Inter',
+          amount: 1962.31,
+          type: 'expense' as const,
+          date: '2026-11-20',
+          categoryId: 'cat_shopping',
+          creditCardId: card.id,
+          billingMonth: '2026-12',
+          status: 'cleared' as const,
+        },
+        // Already paid recurring rule in 2026-12 (must NOT be counted again)
+        {
+          id: 'tx_gym_paid',
+          description: 'Gympass',
+          amount: 149.99,
+          type: 'expense' as const,
+          date: '2026-12-09',
+          categoryId: 'cat_health',
+          accountId: checking.id,
+          recurringRuleId: 'rec_gym',
+          status: 'cleared' as const,
+        },
+        // Pending materialized recurring rule in 2026-12 (must be counted ONCE, not twice)
+        {
+          id: 'tx_rent_pending',
+          description: 'Aluguel',
+          amount: 900,
+          type: 'expense' as const,
+          date: '2026-12-10',
+          categoryId: 'cat_housing',
+          accountId: checking.id,
+          recurringRuleId: 'rec_rent',
+          status: 'pending' as const,
+        },
+      ],
+    };
+
+    const refDate = new Date(2026, 11, 2); // 2026-12-02
+    const breakdown = computeCashCommitmentBreakdown(state, refDate);
+
+    expect(breakdown.checkingBalance).toBe(4027.51);
+    expect(breakdown.openCardBillsTotal).toBe(1962.31);
+    expect(breakdown.pendingExpensesTotal).toBe(900);
+    expect(breakdown.unmaterializedRecurringTotal).toBe(29.9);
+    expect(breakdown.totalCommitted).toBe(2892.21);
+    expect(breakdown.availableAfterCommitments).toBe(1135.3);
+    expect(breakdown.items.map((i) => i.label)).toEqual([
+      'Fatura Inter',
+      'Aluguel',
+      'Disney Plus',
+    ]);
+
+    // Short-term projection must also NOT double-count Aluguel or re-charge already-paid Gympass
+    const proj = generateShortTermProjection(state, 30, DEFAULT_SCENARIO, refDate);
+    const dec09 = proj.find((p) => p.date === '2026-12-09');
+    const dec10 = proj.find((p) => p.date === '2026-12-10');
+    expect(dec09?.events.filter((e) => e.description === 'Gympass')).toHaveLength(0);
+    expect(dec10?.events.filter((e) => e.description === 'Aluguel')).toHaveLength(1);
+  });
+
+  it('returns continuous billing months up to the furthest invoice for a card', () => {
+    const txs = [
+      {
+        id: 'tx_1',
+        description: 'Compra atual',
+        amount: 2000,
+        type: 'expense' as const,
+        date: '2026-11-20',
+        categoryId: 'cat_food',
+        creditCardId: 'card_1',
+        billingMonth: '2026-12',
+        status: 'cleared' as const,
+      },
+      {
+        id: 'tx_2',
+        description: 'Parcela 6/6',
+        amount: 193.89,
+        type: 'expense' as const,
+        date: '2026-11-20',
+        categoryId: 'cat_shopping',
+        creditCardId: 'card_1',
+        billingMonth: '2027-05',
+        status: 'pending' as const,
+      },
+      {
+        id: 'tx_other_card',
+        description: 'Outro cartão',
+        amount: 500,
+        type: 'expense' as const,
+        date: '2026-11-20',
+        categoryId: 'cat_shopping',
+        creditCardId: 'card_2',
+        billingMonth: '2027-10',
+        status: 'pending' as const,
+      },
+    ];
+
+    expect(getCardBillMonths(txs, [], 'card_1', '2026-12')).toEqual([
+      '2026-12',
+      '2027-01',
+      '2027-02',
+      '2027-03',
+      '2027-04',
+      '2027-05',
+    ]);
+
+    // Card with no future invoices still returns at least the current month
+    expect(getCardBillMonths([], [], 'card_empty', '2026-12')).toEqual(['2026-12']);
   });
 });

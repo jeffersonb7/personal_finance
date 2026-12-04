@@ -1,11 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   CreditCard as CardIcon,
   Landmark,
   Pencil,
   Plus,
+  Receipt,
+  RefreshCw,
   RotateCcw,
   Trash2,
   TrendingUp,
@@ -17,12 +20,12 @@ import { useFinance } from '../../store/FinanceContext';
 import {
   getCardBillForMonth,
   getCardBillLifecycle,
+  getCardBillMonths,
   getCardBillPaidForMonth,
   getCardBillRemainingForMonth,
   getCardUsedLimit,
 } from '../../engine/projections';
 import {
-  addMonthsToKey,
   formatBRL,
   formatDateBR,
   formatMonthLabel,
@@ -33,6 +36,9 @@ import {
 import { Account, AccountType, CardBillStatus, CreditCard } from '../../types/finance';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import { Money } from '../ui/Money';
+import { CardBillsCarousel } from './CardBillsCarousel';
+import { CardBillDetailModal } from './CardBillDetailModal';
+import { getCardPaidBillDivergences } from '../../engine/billReconciliation';
 
 const CDI_ANNUAL_REF = 14.15;
 
@@ -112,6 +118,7 @@ export const AccountsCardsView: React.FC = () => {
     deleteCreditCard,
     payCreditCardBill,
     deleteCardBillPayment,
+    promptBillAdjustment,
   } = useFinance();
 
   const [showAccForm, setShowAccForm] = useState(false);
@@ -154,13 +161,21 @@ export const AccountsCardsView: React.FC = () => {
   const [payDate, setPayDate] = useState(() => toISODate(new Date()));
   const [payNotes, setPayNotes] = useState('');
   const [paySubmitting, setPaySubmitting] = useState(false);
+  const [detailBillTarget, setDetailBillTarget] = useState<{
+    cardId: string;
+    billingMonth: string;
+  } | null>(null);
 
   const payableAccounts = useMemo(
     () => state.accounts.filter((a) => a.type !== 'debt' && a.type !== 'benefit'),
     [state.accounts]
   );
 
-  const openPayBillForm = (card: CreditCard, preferredMonth: string) => {
+  const openPayBillForm = (
+    card: CreditCard,
+    preferredMonth: string,
+    options?: { allowAnyMonth?: boolean }
+  ) => {
     const preferredRemaining = getCardBillRemainingForMonth(
       state.transactions,
       state.cardBillPayments,
@@ -168,11 +183,16 @@ export const AccountsCardsView: React.FC = () => {
       preferredMonth
     );
 
-    // If preferred month is already paid/empty, fall back to first month with remaining balance
+    const cardMonths = getCardBillMonths(
+      state.transactions,
+      state.cardBillPayments,
+      card.id,
+      currentMonth
+    );
     const targetMonth =
-      preferredRemaining > 0
+      options?.allowAnyMonth || preferredRemaining > 0
         ? preferredMonth
-        : nextFourMonths.find(
+        : cardMonths.find(
             (m) =>
               getCardBillRemainingForMonth(state.transactions, state.cardBillPayments, card.id, m) >
               0
@@ -195,7 +215,7 @@ export const AccountsCardsView: React.FC = () => {
     setPayingCardId(card.id);
     setPayBillingMonth(targetMonth);
     setPayAccountId(defaultAcc);
-    setPayAmount(remaining.toFixed(2));
+    setPayAmount(remaining > 0 ? remaining.toFixed(2) : '');
     setPayDate(toISODate(new Date()));
     setPayNotes('');
   };
@@ -223,10 +243,6 @@ export const AccountsCardsView: React.FC = () => {
   };
 
   const currentMonth = getMonthKey(new Date());
-  const nextFourMonths = useMemo(
-    () => [0, 1, 2, 3].map((offset) => addMonthsToKey(currentMonth, offset)),
-    [currentMonth]
-  );
 
   const totalEstimatedMonthlyYield = useMemo(() => {
     return state.accounts.reduce(
@@ -879,7 +895,13 @@ export const AccountsCardsView: React.FC = () => {
               selectedPayBillTotal,
               selectedPayBillPaid
             );
-            const hasPayableBill = nextFourMonths.some(
+            const cardBillMonths = getCardBillMonths(
+              state.transactions,
+              state.cardBillPayments,
+              card.id,
+              currentMonth
+            );
+            const hasPayableBill = cardBillMonths.some(
               (m) =>
                 getCardBillRemainingForMonth(
                   state.transactions,
@@ -1120,14 +1142,17 @@ export const AccountsCardsView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Future Bills Strip */}
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted">
-                      Projeção de faturas (próximos 4 meses)
-                      <InfoTooltip metricKey="cardFutureBills" />
-                    </p>
-                    {payableAccounts.length > 0 && hasPayableBill ? (
+                {/* Future Bills Carousel */}
+                <CardBillsCarousel
+                  card={card}
+                  months={cardBillMonths}
+                  transactions={state.transactions}
+                  cardBillPayments={state.cardBillPayments}
+                  selectedMonth={payingCardId === card.id ? payBillingMonth : null}
+                  onSelectMonth={(m) => openPayBillForm(card, m, { allowAnyMonth: true })}
+                  billStatusMeta={BILL_STATUS_META}
+                  headerAction={
+                    payableAccounts.length > 0 && hasPayableBill ? (
                       <button
                         type="button"
                         onClick={() =>
@@ -1145,54 +1170,54 @@ export const AccountsCardsView: React.FC = () => {
                         <Check className="h-3 w-3" />
                         Fatura atual paga
                       </span>
-                    ) : null}
-                  </div>
-                  <div className="grid grid-cols-4 gap-2">
-                    {nextFourMonths.map((m, idx) => {
-                      const bill = getCardBillForMonth(state.transactions, card.id, m);
-                      const paid = getCardBillPaidForMonth(state.cardBillPayments, card.id, m);
-                      const cycle = getCardBillLifecycle(card, m, bill, paid);
-                      const meta = BILL_STATUS_META[cycle.status];
-                      const isSelected = payingCardId === card.id && payBillingMonth === m;
+                    ) : null
+                  }
+                />
 
-                      const canPayMonth = payableAccounts.length > 0 && cycle.remaining > 0;
-
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          disabled={!canPayMonth}
-                          onClick={() => canPayMonth && openPayBillForm(card, m)}
-                          title={
-                            cycle.status === 'paid'
-                              ? `${formatMonthLabel(m)} · Fatura já paga`
-                              : `${formatMonthLabel(m)} · ${meta.label} · Fecha ${formatShortDateBR(cycle.closingDate)} · Vence ${formatShortDateBR(cycle.dueDate)}`
-                          }
-                          className={`p-2.5 rounded-xl border text-center transition-all ${
-                            canPayMonth ? 'cursor-pointer' : 'cursor-default'
-                          } ${meta.chipClass} ${isSelected ? 'ring-2 ring-projection/40' : ''}`}
-                        >
-                          <span className="block text-[10px] text-ink-secondary">
-                            {idx === 0 ? 'Atual' : formatMonthLabel(m)}
-                          </span>
-                          <span className="block text-xs font-semibold text-ink-primary tabular-nums mt-0.5">
-                            {formatBRL(bill, true)}
-                          </span>
-                          <span
-                            className={`inline-flex items-center justify-center gap-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded-full mt-1 ${meta.pillClass}`}
+                {/* Paid-bill payment divergence alert with quick reconcile */}
+                {(() => {
+                  const cardDivergences = getCardPaidBillDivergences(state, card.id);
+                  if (cardDivergences.length === 0) return null;
+                  return (
+                    <div className="space-y-2">
+                      {cardDivergences.map((div) => {
+                        const isExtra = div.delta > 0;
+                        return (
+                          <div
+                            key={`${div.creditCardId}:${div.billingMonth}`}
+                            className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-warning-bg/70 border border-warning/30 text-xs"
                           >
-                            {cycle.status === 'paid' && <Check className="h-2.5 w-2.5" />}
-                            {cycle.status === 'partial'
-                              ? `Falta ${formatBRL(cycle.remaining, true)}`
-                              : meta.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                            <div className="flex items-start gap-2 min-w-0">
+                              <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <p className="font-medium text-ink-primary">
+                                  Divergência no pagamento · {formatMonthLabel(div.billingMonth)}
+                                </p>
+                                <p className="text-[11px] text-ink-secondary tabular-nums">
+                                  Pago {formatBRL(div.paidAmount)} vs. fatura {formatBRL(div.newTotal)} (
+                                  {isExtra
+                                    ? `falta ${formatBRL(div.delta)}`
+                                    : `excedente de ${formatBRL(Math.abs(div.delta))}`}
+                                  )
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => promptBillAdjustment(div)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline hover:bg-surface-subtle text-[11px] font-medium text-ink-primary transition-colors cursor-pointer shrink-0"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              Reconciliar pagamento
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
-                {/* Inline Pay Bill Form */}
+                {/* Inline Selected Bill & Pay Form */}
                 {payingCardId === card.id && (
                   <form
                     onSubmit={async (e) => {
@@ -1217,10 +1242,12 @@ export const AccountsCardsView: React.FC = () => {
                     className="p-4 rounded-xl bg-canvas border border-hairline space-y-3.5"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
+                      <div className="space-y-0.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-xs font-semibold text-ink-primary">
-                            Pagamento da fatura · {formatMonthLabel(selectedPayMonth)}
+                            {selectedPayLifecycle.remaining > 0 && payableAccounts.length > 0
+                              ? `Pagamento da fatura · ${formatMonthLabel(selectedPayMonth)}`
+                              : `Fatura · ${formatMonthLabel(selectedPayMonth)}`}
                           </p>
                           <span
                             className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
@@ -1247,14 +1274,29 @@ export const AccountsCardsView: React.FC = () => {
                           )}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setPayingCardId(null)}
-                        title="Fechar"
-                        className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDetailBillTarget({
+                              cardId: card.id,
+                              billingMonth: selectedPayMonth,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface border border-hairline hover:bg-surface-subtle text-[11px] font-medium text-ink-primary transition-colors cursor-pointer"
+                        >
+                          <Receipt className="h-3.5 w-3.5 text-ink-secondary" />
+                          Ver detalhamento da fatura
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPayingCardId(null)}
+                          title="Fechar"
+                          className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1277,17 +1319,16 @@ export const AccountsCardsView: React.FC = () => {
                               card.id,
                               nextM
                             );
-                            const tot = getCardBillForMonth(state.transactions, card.id, nextM);
-                            setPayAmount(rem > 0 ? rem.toFixed(2) : tot > 0 ? tot.toFixed(2) : '');
+                            setPayAmount(rem > 0 ? rem.toFixed(2) : '');
                           }}
                           className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary outline-none transition-colors"
                         >
-                          {nextFourMonths.map((m) => {
+                          {cardBillMonths.map((m) => {
                             const tot = getCardBillForMonth(state.transactions, card.id, m);
                             const paid = getCardBillPaidForMonth(state.cardBillPayments, card.id, m);
                             const cycle = getCardBillLifecycle(card, m, tot, paid);
                             return (
-                              <option key={m} value={m} disabled={cycle.remaining <= 0}>
+                              <option key={m} value={m}>
                                 {formatMonthLabel(m)} · {BILL_STATUS_META[cycle.status].label} ·{' '}
                                 {cycle.remaining > 0
                                   ? formatBRL(cycle.remaining)
@@ -1299,85 +1340,103 @@ export const AccountsCardsView: React.FC = () => {
                           })}
                         </select>
                       </div>
-                      <div>
-                        <label
-                          htmlFor={`pay-acc-${card.id}`}
-                          className="block text-[11px] font-medium text-ink-secondary mb-1"
-                        >
-                          Conta que vai pagar
-                        </label>
-                        <select
-                          id={`pay-acc-${card.id}`}
-                          required
-                          value={payAccountId}
-                          onChange={(e) => setPayAccountId(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary outline-none transition-colors"
-                        >
-                          {payableAccounts.map((acc) => (
-                            <option key={acc.id} value={acc.id}>
-                              {acc.name} ({formatBRL(acc.balance)})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`pay-amount-${card.id}`}
-                          className="block text-[11px] font-medium text-ink-secondary mb-1"
-                        >
-                          Valor pago (R$)
-                        </label>
-                        <input
-                          id={`pay-amount-${card.id}`}
-                          required
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          max={selectedPayLifecycle.remaining > 0 ? selectedPayLifecycle.remaining.toFixed(2) : undefined}
-                          placeholder="0,00"
-                          value={payAmount}
-                          onChange={(e) => setPayAmount(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary tabular-nums outline-none transition-colors"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`pay-date-${card.id}`}
-                          className="block text-[11px] font-medium text-ink-secondary mb-1"
-                        >
-                          Data do pagamento
-                        </label>
-                        <input
-                          id={`pay-date-${card.id}`}
-                          required
-                          type="date"
-                          value={payDate}
-                          onChange={(e) => setPayDate(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary outline-none transition-colors"
-                        />
-                      </div>
+                      {selectedPayLifecycle.remaining > 0 && payableAccounts.length > 0 ? (
+                        <>
+                          <div>
+                            <label
+                              htmlFor={`pay-acc-${card.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Conta que vai pagar
+                            </label>
+                            <select
+                              id={`pay-acc-${card.id}`}
+                              required
+                              value={payAccountId}
+                              onChange={(e) => setPayAccountId(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary outline-none transition-colors"
+                            >
+                              {payableAccounts.map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.name} ({formatBRL(acc.balance)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`pay-amount-${card.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Valor pago (R$)
+                            </label>
+                            <input
+                              id={`pay-amount-${card.id}`}
+                              required
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              max={
+                                selectedPayLifecycle.remaining > 0
+                                  ? selectedPayLifecycle.remaining.toFixed(2)
+                                  : undefined
+                              }
+                              placeholder="0,00"
+                              value={payAmount}
+                              onChange={(e) => setPayAmount(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary tabular-nums outline-none transition-colors"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`pay-date-${card.id}`}
+                              className="block text-[11px] font-medium text-ink-secondary mb-1"
+                            >
+                              Data do pagamento
+                            </label>
+                            <input
+                              id={`pay-date-${card.id}`}
+                              required
+                              type="date"
+                              value={payDate}
+                              onChange={(e) => setPayDate(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline focus:border-projection text-xs text-ink-primary outline-none transition-colors"
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex items-end">
+                          <div className="w-full px-3 py-2 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary">
+                            {selectedPayLifecycle.status === 'paid'
+                              ? 'Esta fatura já está quitada.'
+                              : 'Sem saldo em aberto nesta fatura.'}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <span className="text-[11px] text-ink-muted">
-                        Debita da conta selecionada sem duplicar despesa.
-                      </span>
-                      <div className="flex items-center gap-2 ml-auto">
-                        <button
-                          type="button"
-                          onClick={() => setPayingCardId(null)}
-                          className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={paySubmitting || selectedPayLifecycle.remaining <= 0}
-                          className="px-3.5 py-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
-                        >
-                          {paySubmitting ? 'Salvando...' : 'Confirmar pagamento'}
-                        </button>
+                    {selectedPayLifecycle.remaining > 0 && payableAccounts.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-ink-muted">
+                          Debita da conta selecionada sem duplicar despesa.
+                        </span>
+                        <div className="flex items-center gap-2 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setPayingCardId(null)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-surface-subtle transition-colors cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={paySubmitting || selectedPayLifecycle.remaining <= 0}
+                            className="px-3.5 py-1.5 rounded-lg bg-action-primary hover:bg-action-primary-hover disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            {paySubmitting ? 'Salvando...' : 'Confirmar pagamento'}
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </form>
                 )}
 
@@ -1456,6 +1515,28 @@ export const AccountsCardsView: React.FC = () => {
           })}
         </div>
       </section>
+
+      <CardBillDetailModal
+        open={Boolean(detailBillTarget)}
+        card={
+          detailBillTarget
+            ? state.creditCards.find((c) => c.id === detailBillTarget.cardId) || null
+            : null
+        }
+        billingMonth={detailBillTarget?.billingMonth || ''}
+        transactions={state.transactions}
+        categories={state.categories}
+        accounts={state.accounts}
+        cardBillPayments={state.cardBillPayments}
+        billStatusMeta={BILL_STATUS_META}
+        canPay={payableAccounts.length > 0}
+        onChangeMonth={(nextMonth) =>
+          setDetailBillTarget((prev) => (prev ? { ...prev, billingMonth: nextMonth } : null))
+        }
+        onPayBill={(card, month) => openPayBillForm(card, month)}
+        onDeletePayment={deleteCardBillPayment}
+        onClose={() => setDetailBillTarget(null)}
+      />
     </div>
   );
 };

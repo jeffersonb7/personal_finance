@@ -100,6 +100,50 @@ export function getCardBillRemainingForMonth(
 }
 
 /**
+ * Returns the continuous list of billing months (YYYY-MM) for a credit card,
+ * starting at `referenceMonthKey` through the furthest month that has
+ * expenses or bill payments (always including at least `referenceMonthKey`).
+ */
+export function getCardBillMonths(
+  transactions: Transaction[],
+  payments: CreditCardBillPayment[] | undefined,
+  cardId: string,
+  referenceMonthKey: string
+): string[] {
+  let lastMonth = referenceMonthKey;
+
+  for (const t of transactions) {
+    if (
+      t.creditCardId !== cardId ||
+      t.type !== 'expense' ||
+      t.amount <= 0 ||
+      !t.billingMonth
+    ) {
+      continue;
+    }
+    if (t.billingMonth > lastMonth) {
+      lastMonth = t.billingMonth;
+    }
+  }
+
+  for (const p of payments || []) {
+    if (p.creditCardId !== cardId || p.amount <= 0 || !p.billingMonth) continue;
+    if (p.billingMonth > lastMonth) {
+      lastMonth = p.billingMonth;
+    }
+  }
+
+  const months: string[] = [];
+  let cursor = referenceMonthKey;
+  for (let i = 0; i < 120; i++) {
+    months.push(cursor);
+    if (cursor >= lastMonth) break;
+    cursor = addMonthsToKey(cursor, 1);
+  }
+  return months;
+}
+
+/**
  * Derives payment status ('paid' | 'partial' | 'open') for a credit card bill.
  */
 export function getCardBillStatus(totalBill: number, paidAmount: number): CardBillStatus {
@@ -395,6 +439,167 @@ export function computeFinancialSummary(
   };
 }
 
+export interface CashCommitmentItem {
+  id: string;
+  label: string;
+  amount: number;
+  date?: string;
+  kind: 'card_bill' | 'pending_tx' | 'recurring';
+}
+
+export interface CashCommitmentBreakdown {
+  monthKey: string;
+  checkingBalance: number;
+  openCardBillsTotal: number;
+  pendingExpensesTotal: number;
+  unmaterializedRecurringTotal: number;
+  totalCommitted: number;
+  availableAfterCommitments: number;
+  committedRatio: number;
+  items: CashCommitmentItem[];
+}
+
+/**
+ * Reconciles immediate cash (liquid accounts) against everything still left to pay in the current month:
+ * 1. Open/unpaid credit card bills for the current month
+ * 2. Pending non-card account expenses in the current month
+ * 3. Active non-card recurring expenses for the current month not yet materialized in transactions
+ */
+export function computeCashCommitmentBreakdown(
+  state: FinanceState,
+  referenceDate = new Date()
+): CashCommitmentBreakdown {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const monthKey = getMonthKey(referenceDate);
+  const [yStr, mStr] = monthKey.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10);
+  const lastDayOfMonth = new Date(year, month, 0).getDate();
+  const monthStartISO = `${monthKey}-01`;
+  const monthEndISO = `${monthKey}-${String(lastDayOfMonth).padStart(2, '0')}`;
+
+  const checkingBalance = round2(
+    state.accounts
+      .filter((a) => a.type !== 'debt' && a.includeInLiquidity)
+      .reduce((sum, a) => sum + a.balance, 0)
+  );
+
+  const benefitAccountIds = new Set(
+    state.accounts.filter((a) => a.type === 'benefit').map((a) => a.id)
+  );
+
+  const materializedRuleIds = new Set<string>();
+  for (const tx of state.transactions) {
+    if (tx.recurringRuleId && tx.date.slice(0, 7) === monthKey) {
+      materializedRuleIds.add(tx.recurringRuleId);
+    }
+  }
+
+  const items: CashCommitmentItem[] = [];
+
+  // 1. Open credit card bills for current month
+  let openCardBillsTotal = 0;
+  for (const card of state.creditCards) {
+    const remaining = getCardBillRemainingForMonth(
+      state.transactions,
+      state.cardBillPayments,
+      card.id,
+      monthKey
+    );
+    if (remaining > 0) {
+      openCardBillsTotal += remaining;
+      const dueDay = String(Math.min(card.dueDay, lastDayOfMonth)).padStart(2, '0');
+      items.push({
+        id: `card:${card.id}`,
+        label: `Fatura ${card.name}`,
+        amount: remaining,
+        date: `${monthKey}-${dueDay}`,
+        kind: 'card_bill',
+      });
+    }
+  }
+
+  // 2. Pending non-card expenses in current month (excluding benefit/VA-VR accounts)
+  let pendingExpensesTotal = 0;
+  for (const tx of state.transactions) {
+    if (
+      tx.type === 'expense' &&
+      tx.status === 'pending' &&
+      !tx.creditCardId &&
+      tx.date.slice(0, 7) === monthKey &&
+      (!tx.accountId || !benefitAccountIds.has(tx.accountId))
+    ) {
+      pendingExpensesTotal += tx.amount;
+      items.push({
+        id: `tx:${tx.id}`,
+        label: tx.description,
+        amount: tx.amount,
+        date: tx.date,
+        kind: 'pending_tx',
+      });
+    }
+  }
+
+  // 3. Active non-card recurring expenses for current month not yet materialized
+  let unmaterializedRecurringTotal = 0;
+  for (const rule of state.recurringRules) {
+    if (!rule.active || rule.type !== 'expense' || rule.creditCardId) continue;
+    if (rule.accountId && benefitAccountIds.has(rule.accountId)) continue;
+    if (materializedRuleIds.has(rule.id)) continue;
+    if (rule.startDate > monthEndISO) continue;
+    if (rule.endDate && rule.endDate < monthStartISO) continue;
+
+    if (rule.frequency === 'yearly') {
+      const start = parseISODate(rule.startDate);
+      if (start.getMonth() + 1 !== month) continue;
+    }
+
+    const effAmount = getRecurringRuleAmountForMonth(rule, monthKey);
+    if (effAmount <= 0) continue;
+
+    const targetDay = String(Math.min(rule.dayOfMonth, lastDayOfMonth)).padStart(2, '0');
+    const targetISO = `${monthKey}-${targetDay}`;
+    if (targetISO < rule.startDate || (rule.endDate && targetISO > rule.endDate)) continue;
+
+    unmaterializedRecurringTotal += effAmount;
+    items.push({
+      id: `rec:${rule.id}`,
+      label: rule.description,
+      amount: effAmount,
+      date: targetISO,
+      kind: 'recurring',
+    });
+  }
+
+  openCardBillsTotal = round2(openCardBillsTotal);
+  pendingExpensesTotal = round2(pendingExpensesTotal);
+  unmaterializedRecurringTotal = round2(unmaterializedRecurringTotal);
+  const totalCommitted = round2(
+    openCardBillsTotal + pendingExpensesTotal + unmaterializedRecurringTotal
+  );
+  const availableAfterCommitments = round2(checkingBalance - totalCommitted);
+  const committedRatio =
+    checkingBalance > 0
+      ? Math.min(100, Math.round((totalCommitted / checkingBalance) * 100))
+      : totalCommitted > 0
+        ? 100
+        : 0;
+
+  items.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+  return {
+    monthKey,
+    checkingBalance,
+    openCardBillsTotal,
+    pendingExpensesTotal,
+    unmaterializedRecurringTotal,
+    totalCommitted,
+    availableAfterCommitments,
+    committedRatio,
+    items,
+  };
+}
+
 /**
  * Generates day-by-day short-term cash flow projection (30, 60, or 90 days)
  * comparing Baseline vs. What-If Scenario without mutating actual transactions.
@@ -410,6 +615,14 @@ export function generateShortTermProjection(
     .reduce((sum, a) => sum + a.balance, 0);
 
   const avgDailyVar = computeAverageDailyVariableExpense(state, referenceDate);
+
+  // Track recurring rules already materialized (cleared or pending) per month to avoid double-counting
+  const materializedRuleMonths = new Set<string>();
+  for (const tx of state.transactions) {
+    if (tx.recurringRuleId) {
+      materializedRuleMonths.add(`${tx.recurringRuleId}:${tx.date.slice(0, 7)}`);
+    }
+  }
 
   let baseRunning = startLiquid;
   let scenRunning = startLiquid;
@@ -443,10 +656,11 @@ export function generateShortTermProjection(
       }
     }
 
-    // 2. Recurring rules (direct account cash flows)
+    // 2. Recurring rules (direct account cash flows, skipping rules already materialized this month)
     const monthsElapsed = Math.floor(i / 30);
     for (const rule of state.recurringRules) {
       if (rule.creditCardId) continue; // handled via card bill
+      if (materializedRuleMonths.has(`${rule.id}:${monthKey}`)) continue;
       if (ruleTriggersOnDate(rule, d)) {
         const effAmount = getRecurringRuleAmountForDate(rule, d);
         if (rule.type === 'income') {

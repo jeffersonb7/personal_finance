@@ -274,5 +274,159 @@ defmodule FinVistaWeb.CardBillPaymentsTest do
 
       assert pay_conn.status == 422
     end
+
+    test "updates an existing bill payment atomically on increase, decrease, zeroing, and enforces multi-tenant isolation" do
+      {token, _user} = register_and_login("reconcile@finvista.app")
+
+      # 1. Create bank account with R$ 5.000,00
+      acc_conn =
+        json_req(
+          :post,
+          "/api/v1/accounts",
+          %{
+            name: "Conta Principal",
+            institution: "Itaú",
+            type: "checking",
+            balance_cents: 500_000,
+            include_in_liquidity: true
+          },
+          token
+        )
+
+      account_id = Jason.decode!(acc_conn.resp_body)["data"]["id"]
+
+      # 2. Create credit card
+      card_conn =
+        json_req(
+          :post,
+          "/api/v1/credit_cards",
+          %{
+            name: "Nubank",
+            institution: "Nubank",
+            brand: "Mastercard",
+            limit_cents: 1_000_000,
+            closing_day: 24,
+            due_day: 1,
+            default_payment_account_id: account_id
+          },
+          token
+        )
+
+      card_id = Jason.decode!(card_conn.resp_body)["data"]["id"]
+
+      cats_conn = json_req(:get, "/api/v1/categories", nil, token)
+
+      expense_cat =
+        Jason.decode!(cats_conn.resp_body)["data"]
+        |> Enum.find(&(&1["type"] == "expense"))
+
+      # 3. Create R$ 1.000,00 expense in 2026-12 and pay it in full
+      tx_conn =
+        json_req(
+          :post,
+          "/api/v1/transactions",
+          %{
+            description: "Compra inicial",
+            amount_cents: 100_000,
+            type: "expense",
+            occurred_on: "2026-11-10",
+            billing_month: "2026-12",
+            category_id: expense_cat["id"],
+            credit_card_id: card_id,
+            status: "pending"
+          },
+          token
+        )
+
+      assert tx_conn.status == 201
+      tx_id = Jason.decode!(tx_conn.resp_body)["data"]["id"]
+
+      pay_conn =
+        json_req(
+          :post,
+          "/api/v1/credit_cards/#{card_id}/bill_payments",
+          %{
+            account_id: account_id,
+            billing_month: "2026-12",
+            amount_cents: 100_000,
+            paid_on: "2026-12-01"
+          },
+          token
+        )
+
+      assert pay_conn.status == 201
+      payment_id = Jason.decode!(pay_conn.resp_body)["data"]["id"]
+
+      # Account balance is now 400_000
+      assert Enum.find(
+               Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"],
+               &(&1["id"] == account_id)
+             )["balance_cents"] == 400_000
+
+      # 4. Multi-tenant isolation: another user cannot patch this payment
+      {other_token, _} = register_and_login("other-reconcile@finvista.app")
+
+      forbidden =
+        json_req(:patch, "/api/v1/card_bill_payments/#{payment_id}", %{amount_cents: 120_000}, other_token)
+
+      assert forbidden.status == 404
+
+      # 5. Negative amount is rejected with 422
+      invalid =
+        json_req(:patch, "/api/v1/card_bill_payments/#{payment_id}", %{amount_cents: -500}, token)
+
+      assert invalid.status == 422
+
+      # 6. Edit transaction up to R$ 1.250,00 and increase payment atomically (+25_000)
+      upd_tx =
+        json_req(:patch, "/api/v1/transactions/#{tx_id}", %{amount_cents: 125_000, status: "pending"}, token)
+
+      assert upd_tx.status == 200
+
+      inc_conn =
+        json_req(:patch, "/api/v1/card_bill_payments/#{payment_id}", %{amount_cents: 125_000}, token)
+
+      assert inc_conn.status == 200
+      assert Jason.decode!(inc_conn.resp_body)["data"]["amount_cents"] == 125_000
+
+      # Account balance should be 500_000 - 125_000 = 375_000
+      assert Enum.find(
+               Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"],
+               &(&1["id"] == account_id)
+             )["balance_cents"] == 375_000
+
+      # Transaction should be cleared again since bill is fully paid
+      assert Jason.decode!(json_req(:get, "/api/v1/transactions/#{tx_id}", nil, token).resp_body)["data"]["status"] ==
+               "cleared"
+
+      # 7. Reduce transaction to R$ 800,00 and decrease payment atomically (refunds 45_000)
+      dec_conn =
+        json_req(:patch, "/api/v1/card_bill_payments/#{payment_id}", %{amount_cents: 80_000}, token)
+
+      assert dec_conn.status == 200
+      assert Jason.decode!(dec_conn.resp_body)["data"]["amount_cents"] == 80_000
+
+      # Account balance should be 500_000 - 80_000 = 420_000
+      assert Enum.find(
+               Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"],
+               &(&1["id"] == account_id)
+             )["balance_cents"] == 420_000
+
+      # 8. Zeroing payment (amount_cents: 0) removes the payment and refunds remaining 80_000
+      zero_conn =
+        json_req(:patch, "/api/v1/card_bill_payments/#{payment_id}", %{amount_cents: 0}, token)
+
+      assert zero_conn.status == 204
+
+      # Account balance restored to 500_000
+      assert Enum.find(
+               Jason.decode!(json_req(:get, "/api/v1/accounts", nil, token).resp_body)["data"],
+               &(&1["id"] == account_id)
+             )["balance_cents"] == 500_000
+
+      # Payment no longer exists
+      list_conn = json_req(:get, "/api/v1/card_bill_payments?credit_card_id=#{card_id}", nil, token)
+      assert Jason.decode!(list_conn.resp_body)["data"] == []
+    end
   end
 end

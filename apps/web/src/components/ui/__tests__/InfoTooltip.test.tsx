@@ -28,6 +28,8 @@ describe('METRIC_HELP catalog', () => {
     'scenarioDelta',
     'safetyThreshold',
     'filteredTotals',
+    'installmentsRemaining',
+    'cardSpendingTimeline',
   ];
 
   it('contains all expected metric keys with non-empty PT-BR title, description, formula, and scope', () => {

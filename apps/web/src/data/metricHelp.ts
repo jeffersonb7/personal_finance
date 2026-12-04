@@ -24,7 +24,9 @@ export type MetricHelpKey =
   | 'projectionLongTerm'
   | 'scenarioDelta'
   | 'safetyThreshold'
-  | 'filteredTotals';
+  | 'filteredTotals'
+  | 'installmentsRemaining'
+  | 'cardSpendingTimeline';
 
 export const METRIC_HELP: Record<MetricHelpKey, MetricHelpEntry> = {
   netWorth: {
@@ -100,9 +102,9 @@ export const METRIC_HELP: Record<MetricHelpKey, MetricHelpEntry> = {
       'Entram todas as despesas do cartão com mês de fatura igual ou posterior ao mês atual. Não entram faturas já encerradas de meses anteriores.',
   },
   cardFutureBills: {
-    title: 'Projeção de faturas (4 meses)',
+    title: 'Projeção de faturas',
     description:
-      'Visão antecipada do total já comprometido nas próximas quatro faturas deste cartão.',
+      'Visão antecipada do total já comprometido desde a fatura atual até o último mês com lançamentos neste cartão.',
     formula: 'Soma das despesas e parcelas alocadas em cada mês de cobrança',
     scope:
       'Entram compras à vista e parcelas já registradas conforme o mês de fatura. Não estima novas compras futuras ainda não lançadas.',
@@ -177,6 +179,22 @@ export const METRIC_HELP: Record<MetricHelpKey, MetricHelpEntry> = {
       'Resumo instantâneo dos lançamentos que correspondem aos filtros aplicados atualmente.',
     formula: 'Saldo do filtro = Entradas filtradas − Saídas filtradas',
     scope:
-      'Entram somente os lançamentos visíveis na tabela (efetivados e pendentes) segundo busca, mês, categoria e tipo. O destaque de cartão alimentação isola saídas pagas com VA/VR.',
+      'Entram somente os lançamentos visíveis na tabela (efetivados e pendentes) segundo busca, conta/cartão, mês, categoria e tipo. O destaque de cartão alimentação isola saídas pagas com VA/VR.',
+  },
+  installmentsRemaining: {
+    title: 'Saldo restante em parcelamentos',
+    description:
+      'Total ainda em aberto somando todas as parcelas pendentes dos parcelamentos listados no agrupador.',
+    formula: 'Saldo restante = Soma das parcelas com status Pendente em cada grupo',
+    scope:
+      'Agrupa lançamentos pelo mesmo installmentGroupId. Parcelas marcadas como Efetivado entram como pagas; o compromisso mensal soma o valor da parcela de cada grupo ainda em andamento.',
+  },
+  cardSpendingTimeline: {
+    title: 'Gastos em cartões na linha do tempo',
+    description:
+      'Evolução mensal dos gastos consolidados em cartões de crédito, com cada cartão empilhado em um bloco colorido dentro da coluna do mês.',
+    formula: 'Coluna do mês = Σ (Compras à vista + Parcelas + Recorrências ativas por cartão)',
+    scope:
+      'Os valores seguem o mês de vencimento da fatura (ciclo de fechamento e vencimento de cada cartão). Meses anteriores exibem faturas registradas; mês atual e meses futuros somam parcelas já lançadas e assinaturas recorrentes ativas vinculadas ao cartão sem duplicar lançamentos já materializados.',
   },
 };

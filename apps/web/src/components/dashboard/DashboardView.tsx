@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -13,6 +13,8 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CreditCard as CardIcon,
   Landmark,
   Pencil,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useFinance } from '../../store/FinanceContext';
 import {
+  computeCashCommitmentBreakdown,
   computeFinancialSummary,
   DEFAULT_SCENARIO,
   generateShortTermProjection,
@@ -38,6 +41,8 @@ import { Transaction } from '../../types/finance';
 import { NavTab } from '../layout/Topbar';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import { Money } from '../ui/Money';
+import { computeCardSpendingTimeline } from '../../engine/cardTimeline';
+import { CardSpendingTimelineChart } from './CardSpendingTimelineChart';
 
 interface DashboardViewProps {
   onNavigate: (tab: NavTab) => void;
@@ -49,8 +54,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onEditTransaction,
 }) => {
   const { state } = useFinance();
+  const [showCommittedItems, setShowCommittedItems] = useState(false);
 
   const summary = useMemo(() => computeFinancialSummary(state), [state]);
+  const cashCommitment = useMemo(() => computeCashCommitmentBreakdown(state), [state]);
   const projection30d = useMemo(
     () => generateShortTermProjection(state, 30, DEFAULT_SCENARIO),
     [state]
@@ -67,6 +74,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     minProjectedPoint && minProjectedPoint.baselineBalance < state.safetyThreshold;
 
   const currentMonth = getMonthKey(new Date());
+
+  const cardSpendingTimeline = useMemo(
+    () => computeCardSpendingTimeline(state),
+    [state]
+  );
 
   const categoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -197,8 +209,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="mt-1">
                 <Money value={summary.safeToSpend} size="lg" className="text-ink-primary" />
               </div>
-              <p className="text-[11px] text-ink-muted mt-0.5">
-                Caixa: {formatBRL(summary.liquidBalance, true)}
+              <p className="text-[11px] text-ink-muted mt-0.5 tabular-nums">
+                Caixa: {formatBRL(summary.liquidBalance)}
               </p>
             </div>
 
@@ -240,42 +252,212 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* CURRENT ACCOUNT BALANCES & MONTHLY CARD BILLS */}
       {(liquidAccounts.length > 0 || currentMonthBills.length > 0) && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Current Balances */}
-          <section className="lg:col-span-7 rounded-2xl bg-surface border border-hairline p-5">
-            <div className="flex items-center justify-between mb-3.5">
-              <div className="flex items-center gap-2">
-                <Landmark className="h-4 w-4 text-ink-secondary" />
-                <h2 className="text-sm font-semibold text-ink-primary">Saldo atual em caixa</h2>
+          {/* Current Balances vs Monthly Commitments */}
+          <section className="lg:col-span-7 rounded-2xl bg-surface border border-hairline p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Landmark className="h-4 w-4 text-ink-secondary" />
+                  <h2 className="text-sm font-semibold text-ink-primary">
+                    Conta corrente vs. comprometido no mês
+                  </h2>
+                </div>
+                <button
+                  onClick={() => onNavigate('accounts')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-projection hover:opacity-80 cursor-pointer"
+                >
+                  Gerenciar contas <ArrowRight className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <button
-                onClick={() => onNavigate('accounts')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-projection hover:opacity-80 cursor-pointer"
-              >
-                Gerenciar contas <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+
+              {/* 3-part equation: In Checking - Committed = Free after paying */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="px-3.5 py-2.5 rounded-xl bg-canvas border border-hairline">
+                  <p className="text-[11px] font-medium text-ink-secondary">Em conta corrente</p>
+                  <div className="mt-1">
+                    <Money
+                      value={cashCommitment.checkingBalance}
+                      size="md"
+                      className={
+                        cashCommitment.checkingBalance < 0 ? 'text-negative' : 'text-ink-primary'
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="px-3.5 py-2.5 rounded-xl bg-canvas border border-hairline">
+                  <p className="text-[11px] font-medium text-ink-secondary">Falta pagar no mês</p>
+                  <div className="mt-1">
+                    <Money
+                      value={
+                        cashCommitment.totalCommitted > 0 ? -cashCommitment.totalCommitted : 0
+                      }
+                      size="md"
+                      className={
+                        cashCommitment.totalCommitted > 0 ? 'text-warning' : 'text-ink-muted'
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border ${
+                    cashCommitment.availableAfterCommitments >= 0
+                      ? 'bg-positive-bg/50 border-positive-border'
+                      : 'bg-negative-bg/60 border-negative-border'
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] font-medium ${
+                      cashCommitment.availableAfterCommitments >= 0
+                        ? 'text-positive'
+                        : 'text-negative'
+                    }`}
+                  >
+                    Livre após compromissos
+                  </p>
+                  <div className="mt-1">
+                    <Money
+                      value={cashCommitment.availableAfterCommitments}
+                      size="md"
+                      className={
+                        cashCommitment.availableAfterCommitments >= 0
+                          ? 'text-positive'
+                          : 'text-negative'
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Commitment progress bar & category breakdown */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-ink-muted tabular-nums">
+                  <span>
+                    {cashCommitment.availableAfterCommitments < 0
+                      ? `Faltam ${formatBRL(Math.abs(cashCommitment.availableAfterCommitments))} para cobrir todos os compromissos`
+                      : `${cashCommitment.committedRatio}% do saldo em conta comprometido`}
+                  </span>
+                  {cashCommitment.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCommittedItems((v) => !v)}
+                      className="inline-flex items-center gap-1 font-medium text-projection hover:opacity-80 cursor-pointer"
+                    >
+                      {showCommittedItems
+                        ? 'Ocultar detalhes'
+                        : `Ver ${cashCommitment.items.length} ${cashCommitment.items.length === 1 ? 'item' : 'itens'}`}
+                      {showCommittedItems ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      cashCommitment.availableAfterCommitments < 0
+                        ? 'bg-negative'
+                        : cashCommitment.committedRatio >= 80
+                          ? 'bg-warning'
+                          : 'bg-projection'
+                    }`}
+                    style={{ width: `${Math.min(100, cashCommitment.committedRatio)}%` }}
+                  />
+                </div>
+
+                {cashCommitment.totalCommitted > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-secondary tabular-nums">
+                    {cashCommitment.openCardBillsTotal > 0 && (
+                      <span>
+                        Faturas em aberto:{' '}
+                        <strong className="font-medium text-ink-primary">
+                          {formatBRL(cashCommitment.openCardBillsTotal)}
+                        </strong>
+                      </span>
+                    )}
+                    {cashCommitment.pendingExpensesTotal > 0 && (
+                      <span>
+                        Contas pendentes:{' '}
+                        <strong className="font-medium text-ink-primary">
+                          {formatBRL(cashCommitment.pendingExpensesTotal)}
+                        </strong>
+                      </span>
+                    )}
+                    {cashCommitment.unmaterializedRecurringTotal > 0 && (
+                      <span>
+                        Recorrências previstas:{' '}
+                        <strong className="font-medium text-ink-primary">
+                          {formatBRL(cashCommitment.unmaterializedRecurringTotal)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {showCommittedItems && cashCommitment.items.length > 0 && (
+                  <div className="mt-2 rounded-xl bg-canvas border border-hairline divide-y divide-hairline">
+                    {cashCommitment.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="truncate font-medium text-ink-primary">
+                            {item.label}
+                          </span>
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-surface border border-hairline text-ink-muted">
+                            {item.kind === 'card_bill'
+                              ? 'Fatura'
+                              : item.kind === 'pending_tx'
+                                ? 'Pendente'
+                                : 'Recorrente'}
+                          </span>
+                        </div>
+                        <div className="shrink-0 flex items-center gap-2.5 tabular-nums">
+                          {item.date && (
+                            <span className="text-[11px] text-ink-muted">
+                              {formatShortDateBR(item.date)}
+                            </span>
+                          )}
+                          <Money value={-item.amount} size="sm" className="text-ink-primary" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
+
+            {/* Individual Liquid Accounts */}
             {liquidAccounts.length === 0 ? (
-              <p className="text-xs text-ink-muted py-2">
+              <p className="text-xs text-ink-muted py-1">
                 Nenhuma conta marcada como liquidez imediata.
               </p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {liquidAccounts.map((acc) => (
-                  <div
-                    key={acc.id}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-canvas border border-hairline"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-ink-primary truncate">{acc.name}</p>
-                      <p className="text-[11px] text-ink-muted truncate">{acc.institution}</p>
+              <div className="pt-3 border-t border-hairline">
+                <p className="text-[11px] font-medium text-ink-muted mb-2">Contas incluídas</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {liquidAccounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-canvas border border-hairline"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-ink-primary truncate">{acc.name}</p>
+                        <p className="text-[11px] text-ink-muted truncate">{acc.institution}</p>
+                      </div>
+                      <Money
+                        value={acc.balance}
+                        size="sm"
+                        className={acc.balance < 0 ? 'text-negative' : 'text-ink-primary'}
+                      />
                     </div>
-                    <Money
-                      value={acc.balance}
-                      size="sm"
-                      className={acc.balance < 0 ? 'text-negative' : 'text-ink-primary'}
-                    />
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
           </section>
@@ -463,6 +645,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </ResponsiveContainer>
             </div>
           </section>
+
+          {/* Credit Card Spending Timeline (Stacked by Card) */}
+          <CardSpendingTimelineChart
+            timeline={cardSpendingTimeline}
+            onNavigate={onNavigate}
+          />
 
           {/* Clean Recent Activity Ledger */}
           <section className="rounded-2xl bg-surface border border-hairline overflow-hidden">

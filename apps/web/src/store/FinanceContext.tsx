@@ -15,6 +15,11 @@ import {
 import { createSeedState } from '../data/seed';
 import { addMonthsToKey, computeBillingMonth, generateId } from '../engine/formatters';
 import { getRecurringRuleAmountForDate } from '../engine/projections';
+import {
+  computePaymentReconciliationPlan,
+  detectPaidBillDivergences,
+  PaidBillDivergence,
+} from '../engine/billReconciliation';
 import { api, AuthUser } from '../services/api';
 
 const STORAGE_KEY = 'finvista_state_v1';
@@ -80,6 +85,14 @@ interface FinanceContextValue {
     notes?: string;
   }) => Promise<void>;
   deleteCardBillPayment: (paymentId: string) => Promise<void>;
+  updateCardBillPayment: (
+    creditCardId: string,
+    billingMonth: string,
+    newTotal: number
+  ) => Promise<void>;
+  pendingBillAdjustments: PaidBillDivergence[];
+  dismissBillAdjustment: (creditCardId: string, billingMonth: string) => void;
+  promptBillAdjustment: (divergence: PaidBillDivergence) => void;
   addCategory: (cat: Omit<Category, 'id'>) => void;
   deleteCategory: (categoryId: string) => void;
   updateCategoryBudget: (categoryId: string, monthlyBudget: number) => void;
@@ -147,16 +160,45 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [savedScenarios, setSavedScenarios] = useState<ScenarioConfig[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [pendingBillAdjustments, setPendingBillAdjustments] = useState<PaidBillDivergence[]>([]);
 
-  const hydrateFromApi = useCallback(async (user: AuthUser) => {
+  const enqueueBillDivergences = useCallback((divergences: PaidBillDivergence[]) => {
+    if (divergences.length === 0) return;
+    setPendingBillAdjustments((prev) => {
+      const merged = new Map<string, PaidBillDivergence>();
+      for (const item of prev) {
+        merged.set(`${item.creditCardId}:${item.billingMonth}`, item);
+      }
+      for (const item of divergences) {
+        merged.set(`${item.creditCardId}:${item.billingMonth}`, item);
+      }
+      return Array.from(merged.values());
+    });
+  }, []);
+
+  const dismissBillAdjustment = useCallback((creditCardId: string, billingMonth: string) => {
+    setPendingBillAdjustments((prev) =>
+      prev.filter(
+        (item) => !(item.creditCardId === creditCardId && item.billingMonth === billingMonth)
+      )
+    );
+  }, []);
+
+  const promptBillAdjustment = useCallback((divergence: PaidBillDivergence) => {
+    enqueueBillDivergences([divergence]);
+  }, [enqueueBillDivergences]);
+
+  const hydrateFromApi = useCallback(async (user: AuthUser): Promise<FinanceState | null> => {
     setIsSyncing(true);
     try {
       const { state: remoteState, scenarios } = await api.fetchFullState(user);
       setState(remoteState);
       setSavedScenarios(scenarios);
       setApiError(null);
+      return remoteState;
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Erro ao sincronizar com a API');
+      return null;
     } finally {
       setIsSyncing(false);
     }
@@ -190,11 +232,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [state, authUser]);
 
   const runRemoteMutation = useCallback(
-    (action: () => Promise<unknown>) => {
+    (action: () => Promise<unknown>, onHydrated?: (nextState: FinanceState) => void) => {
       if (!authUser) return false;
       setIsSyncing(true);
       action()
         .then(() => hydrateFromApi(authUser))
+        .then((nextState) => {
+          if (nextState && onHydrated) {
+            onHydrated(nextState);
+          }
+        })
         .catch((err) => {
           setApiError(err instanceof Error ? err.message : 'Erro ao salvar na API');
           setIsSyncing(false);
@@ -247,8 +294,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addTransaction = (input: AddTransactionInput) => {
-    if (runRemoteMutation(() => api.createTransaction(input))) return;
+    const prevSnapshot = state;
+    if (
+      runRemoteMutation(
+        () => api.createTransaction(input),
+        (nextState) =>
+          enqueueBillDivergences(detectPaidBillDivergences(prevSnapshot, nextState.transactions))
+      )
+    ) {
+      return;
+    }
 
+    let detectedDivergences: PaidBillDivergence[] = [];
     setState((prev) => {
       const totalInst = Math.max(1, input.installments || 1);
       const newTxs: Transaction[] = [];
@@ -309,15 +366,22 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
+      const nextTransactions = [...newTxs, ...prev.transactions];
+      detectedDivergences = detectPaidBillDivergences(prev, nextTransactions);
+
       return {
         ...prev,
         accounts: updatedAccounts,
-        transactions: [...newTxs, ...prev.transactions],
+        transactions: nextTransactions,
       };
     });
+    if (detectedDivergences.length > 0) {
+      enqueueBillDivergences(detectedDivergences);
+    }
   };
 
   const updateTransaction = (id: string, input: UpdateTransactionInput) => {
+    const prevSnapshot = state;
     const existing = state.transactions.find((t) => t.id === id);
     const totalInst = Math.max(1, input.installments || 1);
     const convertToInstallments =
@@ -328,24 +392,29 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (convertToInstallments && input.creditCardId) {
       if (
-        runRemoteMutation(async () => {
-          await api.createTransaction({
-            description: input.description,
-            amount: input.amount,
-            type: 'expense',
-            date: input.date,
-            categoryId: input.categoryId,
-            creditCardId: input.creditCardId,
-            status: input.status,
-            installments: totalInst,
-            notes: input.notes,
-          });
-          await api.deleteTransaction(id, false);
-        })
+        runRemoteMutation(
+          async () => {
+            await api.createTransaction({
+              description: input.description,
+              amount: input.amount,
+              type: 'expense',
+              date: input.date,
+              categoryId: input.categoryId,
+              creditCardId: input.creditCardId,
+              status: input.status,
+              installments: totalInst,
+              notes: input.notes,
+            });
+            await api.deleteTransaction(id, false);
+          },
+          (nextState) =>
+            enqueueBillDivergences(detectPaidBillDivergences(prevSnapshot, nextState.transactions))
+        )
       ) {
         return;
       }
 
+      let detectedDivergences: PaidBillDivergence[] = [];
       setState((prev) => {
         const oldTx = prev.transactions.find((t) => t.id === id);
         if (!oldTx) return prev;
@@ -387,12 +456,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
 
+        const nextTransactions = [...newTxs, ...prev.transactions.filter((t) => t.id !== id)];
+        detectedDivergences = detectPaidBillDivergences(prev, nextTransactions);
+
         return {
           ...prev,
           accounts: updatedAccounts,
-          transactions: [...newTxs, ...prev.transactions.filter((t) => t.id !== id)],
+          transactions: nextTransactions,
         };
       });
+      if (detectedDivergences.length > 0) {
+        enqueueBillDivergences(detectedDivergences);
+      }
       return;
     }
 
@@ -414,8 +489,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    if (runRemoteMutation(() => api.updateTransaction(id, { ...input, billingMonth }))) return;
+    if (
+      runRemoteMutation(
+        () => api.updateTransaction(id, { ...input, billingMonth }),
+        (nextState) =>
+          enqueueBillDivergences(detectPaidBillDivergences(prevSnapshot, nextState.transactions))
+      )
+    ) {
+      return;
+    }
 
+    let detectedDivergences: PaidBillDivergence[] = [];
     setState((prev) => {
       const oldTx = prev.transactions.find((t) => t.id === id);
       if (!oldTx) return prev;
@@ -458,17 +542,33 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
 
+      const nextTransactions = prev.transactions.map((t) => (t.id === id ? nextTx : t));
+      detectedDivergences = detectPaidBillDivergences(prev, nextTransactions);
+
       return {
         ...prev,
         accounts: updatedAccounts,
-        transactions: prev.transactions.map((t) => (t.id === id ? nextTx : t)),
+        transactions: nextTransactions,
       };
     });
+    if (detectedDivergences.length > 0) {
+      enqueueBillDivergences(detectedDivergences);
+    }
   };
 
   const deleteTransaction = (id: string, deleteInstallmentGroup = false) => {
-    if (runRemoteMutation(() => api.deleteTransaction(id, deleteInstallmentGroup))) return;
+    const prevSnapshot = state;
+    if (
+      runRemoteMutation(
+        () => api.deleteTransaction(id, deleteInstallmentGroup),
+        (nextState) =>
+          enqueueBillDivergences(detectPaidBillDivergences(prevSnapshot, nextState.transactions))
+      )
+    ) {
+      return;
+    }
 
+    let detectedDivergences: PaidBillDivergence[] = [];
     setState((prev) => {
       const target = prev.transactions.find((t) => t.id === id);
       if (!target) return prev;
@@ -494,12 +594,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
 
+      const nextTransactions = prev.transactions.filter((t) => !toRemoveIds.has(t.id));
+      detectedDivergences = detectPaidBillDivergences(prev, nextTransactions);
+
       return {
         ...prev,
         accounts: updatedAccounts,
-        transactions: prev.transactions.filter((t) => !toRemoveIds.has(t.id)),
+        transactions: nextTransactions,
       };
     });
+    if (detectedDivergences.length > 0) {
+      enqueueBillDivergences(detectedDivergences);
+    }
   };
 
   const toggleTransactionStatus = (id: string) => {
@@ -702,6 +808,114 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         cardBillPayments: nextPayments,
       };
     });
+  };
+
+  const updateCardBillPayment = async (
+    creditCardId: string,
+    billingMonth: string,
+    newTotal: number
+  ) => {
+    const ops = computePaymentReconciliationPlan(
+      state.cardBillPayments,
+      creditCardId,
+      billingMonth,
+      newTotal
+    );
+
+    if (ops.length === 0) {
+      dismissBillAdjustment(creditCardId, billingMonth);
+      return;
+    }
+
+    if (authUser) {
+      setIsSyncing(true);
+      try {
+        for (const op of ops) {
+          if (op.type === 'delete') {
+            await api.deleteCardBillPayment(op.paymentId);
+          } else {
+            await api.updateCardBillPayment(op.paymentId, { amount: op.newAmount });
+          }
+        }
+        await hydrateFromApi(authUser);
+        dismissBillAdjustment(creditCardId, billingMonth);
+      } catch (err) {
+        setApiError(
+          err instanceof Error ? err.message : 'Erro ao atualizar pagamento da fatura'
+        );
+        setIsSyncing(false);
+        throw err;
+      }
+      return;
+    }
+
+    setState((prev) => {
+      const localOps = computePaymentReconciliationPlan(
+        prev.cardBillPayments,
+        creditCardId,
+        billingMonth,
+        newTotal
+      );
+      if (localOps.length === 0) return prev;
+
+      const balanceDeltas = new Map<string, number>();
+      const updatesById = new Map<string, number>();
+      const deletedIds = new Set<string>();
+
+      for (const op of localOps) {
+        if (op.type === 'delete') {
+          deletedIds.add(op.paymentId);
+          balanceDeltas.set(
+            op.accountId,
+            (balanceDeltas.get(op.accountId) || 0) + op.previousAmount
+          );
+        } else {
+          updatesById.set(op.paymentId, op.newAmount);
+          const diff = op.newAmount - op.previousAmount;
+          balanceDeltas.set(op.accountId, (balanceDeltas.get(op.accountId) || 0) - diff);
+        }
+      }
+
+      const nextPayments = (prev.cardBillPayments || [])
+        .filter((p) => !deletedIds.has(p.id))
+        .map((p) => (updatesById.has(p.id) ? { ...p, amount: updatesById.get(p.id)! } : p));
+
+      const nextAccounts = prev.accounts.map((acc) => {
+        const balDelta = balanceDeltas.get(acc.id);
+        if (balDelta === undefined) return acc;
+        return { ...acc, balance: Math.round((acc.balance + balDelta) * 100) / 100 };
+      });
+
+      const billTotal = prev.transactions
+        .filter(
+          (t) =>
+            t.creditCardId === creditCardId &&
+            t.type === 'expense' &&
+            t.billingMonth === billingMonth
+        )
+        .reduce((sum, t) => sum + t.amount, 0);
+      const billPaid = nextPayments
+        .filter((p) => p.creditCardId === creditCardId && p.billingMonth === billingMonth)
+        .reduce((sum, p) => sum + p.amount, 0);
+      const isFullyPaid = billTotal > 0 && billPaid >= billTotal - 0.005;
+
+      return {
+        ...prev,
+        accounts: nextAccounts,
+        cardBillPayments: nextPayments,
+        transactions: isFullyPaid
+          ? prev.transactions.map((t) =>
+              t.creditCardId === creditCardId &&
+              t.billingMonth === billingMonth &&
+              t.status === 'pending'
+                ? { ...t, status: 'cleared' }
+                : t
+            )
+          : prev.transactions,
+      };
+    });
+
+    dismissBillAdjustment(creditCardId, billingMonth);
   };
 
   const deleteCardBillPayment = async (paymentId: string) => {
@@ -1218,7 +1432,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateCreditCard,
         deleteCreditCard,
         payCreditCardBill,
+        updateCardBillPayment,
         deleteCardBillPayment,
+        pendingBillAdjustments,
+        dismissBillAdjustment,
+        promptBillAdjustment,
         addCategory,
         deleteCategory,
         updateCategoryBudget,

@@ -155,6 +155,14 @@ defmodule FinVistaWeb.ProtectedRouter do
     end
   end
 
+  patch "/card_bill_payments/:id" do
+    case Finance.update_card_bill_payment(conn.assigns.current_user.id, id, conn.body_params) do
+      {:ok, :deleted} -> send_resp(conn, 204, "")
+      {:ok, payment} -> JSON.send_json(conn, 200, %{data: JSON.card_bill_payment(payment)})
+      {:error, reason} -> JSON.send_error(conn, reason)
+    end
+  end
+
   delete "/card_bill_payments/:id" do
     case Finance.delete_card_bill_payment(conn.assigns.current_user.id, id) do
       {:ok, :deleted} -> send_resp(conn, 204, "")

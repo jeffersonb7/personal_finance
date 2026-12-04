@@ -6,6 +6,7 @@ import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
 import { AuthScreen } from './components/layout/AuthScreen';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { BillPaymentAdjustmentModal } from './components/accounts/BillPaymentAdjustmentModal';
 
 const ProjectionsView = lazy(() =>
   import('./components/projections/ProjectionsView').then((m) => ({ default: m.ProjectionsView }))
@@ -27,8 +28,18 @@ const TabFallback: React.FC = () => (
 );
 
 const AppShell: React.FC = () => {
-  const { exportJSON, authUser, authChecked, isSyncing, apiError, clearApiError, logout } =
-    useFinance();
+  const {
+    exportJSON,
+    authUser,
+    authChecked,
+    isSyncing,
+    apiError,
+    clearApiError,
+    logout,
+    pendingBillAdjustments,
+    updateCardBillPayment,
+    dismissBillAdjustment,
+  } = useFinance();
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -133,6 +144,14 @@ const AppShell: React.FC = () => {
         open={quickAddOpen}
         onClose={closeTransactionModal}
         editingTransaction={editingTransaction}
+      />
+
+      <BillPaymentAdjustmentModal
+        adjustments={pendingBillAdjustments}
+        onConfirm={(adj) =>
+          updateCardBillPayment(adj.creditCardId, adj.billingMonth, adj.newTotal)
+        }
+        onDismiss={(adj) => dismissBillAdjustment(adj.creditCardId, adj.billingMonth)}
       />
     </div>
   );

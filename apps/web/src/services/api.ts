@@ -376,6 +376,26 @@ export const api = {
     });
   },
 
+  updateCardBillPayment(
+    paymentId: string,
+    input: {
+      amount: number;
+      paidOn?: string;
+      notes?: string;
+    }
+  ) {
+    const body: Record<string, unknown> = {
+      amount_cents: toCents(input.amount),
+    };
+    if (input.paidOn !== undefined) body.paid_on = input.paidOn;
+    if (input.notes !== undefined) body.notes = input.notes.trim() || null;
+
+    return request(`/card_bill_payments/${paymentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
   deleteCardBillPayment(paymentId: string) {
     return request(`/card_bill_payments/${paymentId}`, { method: 'DELETE' });
   },
