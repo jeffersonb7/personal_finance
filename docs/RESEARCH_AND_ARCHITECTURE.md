@@ -1,10 +1,10 @@
-# FinVista — Levantamento de Requisitos, Pesquisa de Mercado e Arquitetura
+# Lianance — Levantamento de Requisitos, Pesquisa de Mercado e Arquitetura
 
 ## 1. Síntese da Pesquisa de Mercado
 
-A concepção do **FinVista** combina os melhores padrões de UX, modelagem financeira e engenharia identificados nos principais aplicativos globais e brasileiros:
+A concepção do **Lianance** combina os melhores padrões de UX, modelagem financeira e engenharia identificados nos principais aplicativos globais e brasileiros:
 
-| Referência | Padrão Incorporado no FinVista |
+| Referência | Padrão Incorporado no Lianance |
 | :--- | :--- |
 | **Monarch Money** | Dashboard modular baseado em cards de alto nível (Patrimônio Líquido, Fluxo de Caixa, Livre para Gastar / *Safe-to-Spend*) com divulgação progressiva. |
 | **Copilot Money** | Estética limpa e moderna, tipografia orientada a números (`tabular-nums`), ícones e cores por categoria para escaneabilidade instantânea e foco em fluxo de caixa recorrente vs. variável. |

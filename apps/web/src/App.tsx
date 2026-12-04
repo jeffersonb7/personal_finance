@@ -5,6 +5,7 @@ import { Transaction } from './types/finance';
 import { NavTab, Topbar } from './components/layout/Topbar';
 import { QuickAddModal } from './components/layout/QuickAddModal';
 import { AuthScreen } from './components/layout/AuthScreen';
+import { BrandMark } from './components/ui/BrandMark';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { BillPaymentAdjustmentModal } from './components/accounts/BillPaymentAdjustmentModal';
 
@@ -74,8 +75,9 @@ const AppShell: React.FC = () => {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-canvas flex items-center justify-center text-xs text-ink-muted">
-        Verificando sessão...
+      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-3">
+        <BrandMark size="md" showWordmark />
+        <p className="text-xs text-ink-muted">Verificando sessão...</p>
       </div>
     );
   }
@@ -90,7 +92,7 @@ const AppShell: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `finvista-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `lianance-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };

@@ -1,14 +1,14 @@
-alias FinVista.Repo
-alias FinVista.Accounts.User
-alias FinVista.Finance.{Account, CreditCard, Category, RecurringRule}
-alias FinVista.Planning.FinancialGoal
+alias Lianance.Repo
+alias Lianance.Accounts.User
+alias Lianance.Finance.{Account, CreditCard, Category, RecurringRule}
+alias Lianance.Planning.FinancialGoal
 
 user =
-  case Repo.get_by(User, email: "demo@finvista.app") do
+  case Repo.get_by(User, email: "demo@lianance.app") do
     nil ->
       %User{}
       |> User.changeset(%{
-        email: "demo@finvista.app",
+        email: "demo@lianance.app",
         name: "Usuário Demo",
         currency: "BRL",
         safety_threshold_cents: 500_000
@@ -118,4 +118,4 @@ Repo.insert!(%FinancialGoal{
   color: "#2D6A54"
 })
 
-IO.puts("FinVista seeds inseridos com sucesso para #{user.email}")
+IO.puts("Lianance seeds inseridos com sucesso para #{user.email}")

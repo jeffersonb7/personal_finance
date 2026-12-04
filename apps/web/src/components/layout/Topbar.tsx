@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AuthUser } from '../../services/api';
 import { NotificationBell } from './NotificationBell';
+import { BrandMark } from '../ui/BrandMark';
 
 export type NavTab = 'dashboard' | 'projections' | 'transactions' | 'accounts' | 'planning';
 
@@ -62,14 +63,9 @@ export const Topbar: React.FC<TopbarProps> = ({
           </button>
           <button
             onClick={() => onSelectTab('dashboard')}
-            className="flex items-center gap-2.5 cursor-pointer"
+            className="flex items-center cursor-pointer rounded-lg"
           >
-            <span className="h-7 w-7 rounded-lg bg-action-primary flex items-center justify-center">
-              <span className="h-2.5 w-2.5 rounded-xs bg-canvas rotate-45 block" />
-            </span>
-            <span className="text-[15px] font-semibold tracking-tight text-ink-primary">
-              FinVista
-            </span>
+            <BrandMark size="sm" showWordmark />
           </button>
         </div>
 

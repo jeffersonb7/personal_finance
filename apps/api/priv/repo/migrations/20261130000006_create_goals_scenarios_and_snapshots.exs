@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.CreateGoalsScenariosAndSnapshots do
+defmodule Lianance.Repo.Migrations.CreateGoalsScenariosAndSnapshots do
   use Ecto.Migration
 
   def change do

@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.ExtendPaymentDaysTo31 do
+defmodule Lianance.Repo.Migrations.ExtendPaymentDaysTo31 do
   use Ecto.Migration
 
   def up do

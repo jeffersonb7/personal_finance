@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.CreateAccountsAndCreditCards do
+defmodule Lianance.Repo.Migrations.CreateAccountsAndCreditCards do
   use Ecto.Migration
 
   def change do

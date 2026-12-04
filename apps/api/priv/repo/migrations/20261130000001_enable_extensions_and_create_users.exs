@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.EnableExtensionsAndCreateUsers do
+defmodule Lianance.Repo.Migrations.EnableExtensionsAndCreateUsers do
   use Ecto.Migration
 
   def up do

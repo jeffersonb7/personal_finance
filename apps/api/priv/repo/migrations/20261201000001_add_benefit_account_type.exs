@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.AddBenefitAccountType do
+defmodule Lianance.Repo.Migrations.AddBenefitAccountType do
   use Ecto.Migration
 
   def up do

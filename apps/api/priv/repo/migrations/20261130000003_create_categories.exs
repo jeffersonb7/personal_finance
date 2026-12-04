@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.CreateCategories do
+defmodule Lianance.Repo.Migrations.CreateCategories do
   use Ecto.Migration
 
   def change do

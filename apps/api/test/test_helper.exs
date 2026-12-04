@@ -1,2 +1,2 @@
 ExUnit.start()
-Ecto.Adapters.SQL.Sandbox.mode(FinVista.Repo, :manual)
+Ecto.Adapters.SQL.Sandbox.mode(Lianance.Repo, :manual)

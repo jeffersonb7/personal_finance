@@ -1,16 +1,18 @@
 @import "tailwindcss";
 
 @theme {
-  /* Calm Paper Palette — Tokens oficiais do Design System */
+  /* Calm Paper Palette — Tokens oficiais do Design System Lianance */
   --color-canvas: #F8F8F6;
   --color-surface: #FFFFFF;
   --color-surface-subtle: #F2F2EE;
   --color-surface-hover: #FAF9F6;
   --color-hairline: #EAEAE6;
+  --color-border-strong: #D6D6D0;
 
   --color-ink-primary: #18181B;
-  --color-ink-secondary: #63636B;
-  --color-ink-muted: #94949C;
+  --color-ink-secondary: #5C5C64;
+  /* WCAG AA (>= 4.5:1) on both #FFFFFF and #F8F8F6 */
+  --color-ink-muted: #71717A;
 
   --color-action-primary: #1F2937;
   --color-action-primary-hover: #111827;
@@ -30,6 +32,10 @@
   --color-projection: #2B5F8A;
   --color-projection-bg: #EEF4F9;
   --color-projection-border: #D3E2EE;
+
+  /* Elevation & Focus Shadows */
+  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.04), 0 1px 1px rgba(24, 24, 27, 0.02);
+  --shadow-elevated: 0 8px 24px -6px rgba(24, 24, 27, 0.08), 0 2px 6px -2px rgba(24, 24, 27, 0.04);
 }
 
 @layer base {
@@ -37,11 +43,25 @@
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background-color: var(--color-canvas);
     color: var(--color-ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Consistent accessible keyboard focus indicator */
+  :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--color-projection) 55%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+/* Subtle editorial paper dot-grid utility for feature panels */
+.bg-paper-grid {
+  background-image: radial-gradient(var(--color-hairline) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 /* Subtle minimalist scrollbars */

@@ -1,21 +1,21 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: finvista_postgres
+    container_name: lianance_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: finvista
-      POSTGRES_PASSWORD: finvista_dev_password
-      POSTGRES_DB: finvista_dev
+      POSTGRES_USER: lianance
+      POSTGRES_PASSWORD: lianance_dev_password
+      POSTGRES_DB: lianance_dev
     ports:
       - "5433:5432"
     volumes:
-      - finvista_pgdata:/var/lib/postgresql/data
+      - lianance_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U finvista -d finvista_dev"]
+      test: ["CMD-SHELL", "pg_isready -U lianance -d lianance_dev"]
       interval: 5s
       timeout: 5s
       retries: 5
 
 volumes:
-  finvista_pgdata:
+  lianance_pgdata:

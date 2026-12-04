@@ -22,7 +22,7 @@ import {
 } from '../engine/billReconciliation';
 import { api, AuthUser } from '../services/api';
 
-const STORAGE_KEY = 'finvista_state_v1';
+const STORAGE_KEY = 'lianance_state_v1';
 
 interface AddTransactionInput {
   description: string;

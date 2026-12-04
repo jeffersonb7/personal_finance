@@ -20,7 +20,7 @@ import {
 import { generateNotifications } from '../notifications';
 import { RecurringRule } from '../../types/finance';
 
-describe('FinVista Financial Engine', () => {
+describe('Lianance Financial Engine', () => {
   it('computes Brazilian credit card billing month correctly around closingDay and dueDay', () => {
     // Card closes day 24, due day 1 (next calendar month)
     expect(computeBillingMonth('2026-05-10', 24, 1)).toBe('2026-06');

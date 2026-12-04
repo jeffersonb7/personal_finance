@@ -1,7 +1,7 @@
 ---
 name: User Story (Backlog)
-about: Nova funcionalidade ou evolução do FinVista com critérios de aceite
-title: "[FV-XXX] Título curto da história"
+about: Nova funcionalidade ou evolução do Lianance com critérios de aceite
+title: "[LN-XXX] Título curto da história"
 labels: ["enhancement"]
 assignees: ""
 ---

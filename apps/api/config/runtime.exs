@@ -21,7 +21,7 @@ if config_env() == :prod do
     |> String.split(",", trim: true)
     |> Enum.map(&String.trim/1)
 
-  config :fin_vista,
+  config :lianance,
     jwt_secret: jwt_secret,
     encryption_key: encryption_key,
     cors_origins: cors_origins,
@@ -29,7 +29,7 @@ if config_env() == :prod do
     enable_hsts: true,
     http_port: String.to_integer(System.get_env("PORT") || "4000")
 
-  config :fin_vista, FinVista.Repo,
+  config :lianance, Lianance.Repo,
     url: database_url,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10")
 end

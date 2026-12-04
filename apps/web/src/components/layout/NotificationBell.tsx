@@ -23,7 +23,7 @@ interface NotificationBellProps {
   onNavigate: (tab: NavTab) => void;
 }
 
-const STORAGE_PREFIX = 'finvista_read_notifications_v1';
+const STORAGE_PREFIX = 'lianance_read_notifications_v1';
 
 function loadReadIds(storageKey: string): string[] {
   try {

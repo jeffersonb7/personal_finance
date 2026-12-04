@@ -1,4 +1,4 @@
-# FinVista — Projeto de Banco de Dados (Elixir + Ecto + PostgreSQL)
+# Lianance — Projeto de Banco de Dados (Elixir + Ecto + PostgreSQL)
 
 ## 1. Princípios Arquiteturais (Padrão Fintech)
 

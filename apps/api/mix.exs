@@ -1,9 +1,9 @@
-defmodule FinVista.MixProject do
+defmodule Lianance.MixProject do
   use Mix.Project
 
   def project do
     [
-      app: :fin_vista,
+      app: :lianance,
       version: "0.1.0",
       elixir: "~> 1.17",
       elixirc_paths: elixirc_paths(Mix.env()),
@@ -15,7 +15,7 @@ defmodule FinVista.MixProject do
 
   def application do
     [
-      mod: {FinVista.Application, []},
+      mod: {Lianance.Application, []},
       extra_applications: [:logger, :runtime_tools, :crypto]
     ]
   end

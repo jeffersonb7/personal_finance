@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.CreateTransactions do
+defmodule Lianance.Repo.Migrations.CreateTransactions do
   use Ecto.Migration
 
   def change do
@@ -34,7 +34,7 @@ defmodule FinVista.Repo.Migrations.CreateTransactions do
       timestamps(type: :utc_datetime)
     end
 
-    # Tuned composite indexes for main FinVista queries
+    # Tuned composite indexes for main Lianance queries
     create index(:transactions, [:user_id, :occurred_on])
     create index(:transactions, [:user_id, :credit_card_id, :billing_month])
     create index(:transactions, [:user_id, :category_id, :occurred_on])

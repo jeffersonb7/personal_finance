@@ -1,4 +1,4 @@
-# FinVista — Monorepo (Controle Financeiro Pessoal & Projeções)
+# Lianance — Monorepo (Controle Financeiro Pessoal & Projeções)
 
 Monorepo políglota reunindo o frontend web (**React + TypeScript + Tailwind CSS**) e o backend + modelagem de dados (**Elixir + Ecto + PostgreSQL 16**).
 
@@ -35,6 +35,8 @@ make api-migrate  # Executa novas migrations
 ```
 
 ## Documentação
+- Roadmap Contínuo (Continuum): [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Product Backlog & Critérios de Aceite: [`docs/BACKLOG.md`](docs/BACKLOG.md)
+- Design System & Identidade Visual: [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md)
 - Pesquisa de mercado e arquitetura do produto: [`docs/RESEARCH_AND_ARCHITECTURE.md`](docs/RESEARCH_AND_ARCHITECTURE.md)
 - Modelagem de banco de dados (ERD, índices e constraints): [`docs/DATABASE_DESIGN.md`](docs/DATABASE_DESIGN.md)

@@ -1,7 +1,7 @@
 .PHONY: help dev web-dev web-build web-test db-up db-down api-setup api-migrate api-reset test
 
 help:
-	@echo "FinVista Monorepo — Comandos disponíveis:"
+	@echo "Lianance Monorepo — Comandos disponíveis:"
 	@echo "  make dev          Inicia o frontend (apps/web)"
 	@echo "  make db-up        Sobe o PostgreSQL 16 (infra/docker-compose.yml)"
 	@echo "  make db-down      Para os containers de infraestrutura"
@@ -13,13 +13,13 @@ help:
 dev: web-dev
 
 web-dev:
-	npm -w @finvista/web run dev
+	npm -w @lianance/web run dev
 
 web-build:
-	npm -w @finvista/web run build
+	npm -w @lianance/web run build
 
 web-test:
-	npm -w @finvista/web run test
+	npm -w @lianance/web run test
 
 db-up:
 	docker compose -f infra/docker-compose.yml up -d

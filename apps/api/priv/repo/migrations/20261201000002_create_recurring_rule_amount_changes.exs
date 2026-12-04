@@ -1,4 +1,4 @@
-defmodule FinVista.Repo.Migrations.CreateRecurringRuleAmountChanges do
+defmodule Lianance.Repo.Migrations.CreateRecurringRuleAmountChanges do
   use Ecto.Migration
 
   def change do

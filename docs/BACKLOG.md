@@ -1,6 +1,6 @@
-# FinVista — Product Backlog & Critérios de Aceite
+# Lianance — Product Backlog & Critérios de Aceite
 
-Este documento organiza o backlog completo do monorepo **FinVista** (`apps/web` em React/TypeScript + `apps/api` em Elixir/Ecto/PostgreSQL), estruturado por **Épicos**, **Prioridade**, **Tamanho** e **Critérios de Aceite verificáveis**.
+Este documento organiza o backlog completo do monorepo **Lianance** (`apps/web` em React/TypeScript + `apps/api` em Elixir/Ecto/PostgreSQL), estruturado por **Épicos**, **Prioridade**, **Tamanho** e **Critérios de Aceite verificáveis**.
 
 ---
 
@@ -34,7 +34,7 @@ Uma história só é concluída quando:
 - **História:** Como desenvolvedor, quero um monorepo unificado (`apps/web`, `apps/api`, `infra/`, `docs/`) com comandos padronizados na raiz, para desenvolver e testar frontend, backend Elixir e PostgreSQL sem atrito.
 - **Critérios de Aceite:**
   - [x] **Dado** o repositório clonado, **quando** rodar `make db-up`, **então** o PostgreSQL 16 sobe saudável na porta `5432`.
-  - [x] **Dado** a raiz do projeto, **quando** rodar `npm test` e `npm run build`, **então** o workspace `@finvista/web` executa testes e compila sem erros.
+  - [x] **Dado** a raiz do projeto, **quando** rodar `npm test` e `npm run build`, **então** o workspace `@lianance/web` executa testes e compila sem erros.
   - [x] `.gitignore` ignora artefatos de Node (`node_modules`, `dist`) e Elixir (`_build`, `deps`).
 
 ### `FV-002` — Modelagem Relacional Fintech em Elixir/Ecto

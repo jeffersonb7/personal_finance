@@ -1,16 +1,16 @@
 {
-  "name": "finvista-monorepo",
+  "name": "lianance-monorepo",
   "private": true,
   "workspaces": [
     "apps/web"
   ],
   "scripts": {
-    "dev": "npm -w @finvista/web run dev",
-    "dev:web": "npm -w @finvista/web run dev",
-    "build": "npm -w @finvista/web run build",
-    "build:web": "npm -w @finvista/web run build",
-    "test": "npm -w @finvista/web run test",
-    "test:web": "npm -w @finvista/web run test",
+    "dev": "npm -w @lianance/web run dev",
+    "dev:web": "npm -w @lianance/web run dev",
+    "build": "npm -w @lianance/web run build",
+    "build:web": "npm -w @lianance/web run build",
+    "test": "npm -w @lianance/web run test",
+    "test:web": "npm -w @lianance/web run test",
     "db:up": "docker compose -f infra/docker-compose.yml up -d",
     "db:down": "docker compose -f infra/docker-compose.yml down",
     "api:setup": "cd apps/api && mix setup",
